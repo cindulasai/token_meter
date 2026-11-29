@@ -1,0 +1,5 @@
+COMMAND: build and dual-provider native --smoke
+dist/Token Meter.app: replacing existing signature
+Built: /Users/bot/token_meter/builds/token-meter/app/dist/Token Meter.app
+FAIL: live session rendered
+EXIT_CODE: 1

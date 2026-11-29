@@ -33,6 +33,17 @@ struct PromptProfile {
         guard let text, !text.isEmpty else { return nil }
         return measure(text, at: time)
     }
+    static func parseClaude(_ line: String) -> PromptProfile? {
+        guard let data = line.data(using: .utf8), let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              o["type"] as? String == "user", let stamp = o["timestamp"] as? String, let date = UsageSample.date(stamp),
+              let m = o["message"] as? [String: Any] else { return nil }
+        let text: String
+        if let plain = m["content"] as? String { text = plain }
+        else if let chunks = m["content"] as? [[String: Any]] { text = chunks.filter { $0["type"] as? String == "text" }.compactMap { $0["text"] as? String }.joined(separator: "\n") }
+        else { return nil }
+        guard !text.isEmpty, !text.hasPrefix("<system-reminder>") else { return nil }
+        return measure(text, at: date)
+    }
 }
 
 struct TokenTip {
@@ -61,7 +72,7 @@ enum TokenCoach {
                 result.insert(TokenTip(title: "The conversation context is the bigger cost", action: "The last reported turn sent \(Quantity.format(Double(input))) input tokens. When changing tasks, start a new conversation with a short handoff: goal, relevant paths, decisions, and next test. Keep the current thread if its context is still necessary."), at: 0)
             }
             if let input = u.input, input > 0, let cached = u.cachedInput, Double(cached) / Double(input) >= 0.8 {
-                result.append(TokenTip(title: "Most input is cached", action: "At least 80% of the last turn's input was cached. Keep stable instructions consistent and focus savings on new pasted material and unnecessary output. Cached tokens still occupy context; quota impact depends on Codex's accounting."))
+                result.append(TokenTip(title: "Most input is cached", action: "At least 80% of the last turn's input was cached. Keep stable instructions consistent and focus savings on new pasted material and unnecessary output. Cached tokens still occupy context; quota impact depends on your provider's accounting."))
             }
             if let output = u.output, output >= 2000 {
                 result.insert(TokenTip(title: "Cap long responses", action: "The last turn produced \(Quantity.format(Double(output))) output tokens. Try: ‘Show only changed code and failing checks; explain further only if I ask.’"), at: 0)

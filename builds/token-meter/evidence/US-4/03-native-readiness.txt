@@ -1,0 +1,5 @@
+COMMAND: bash builds/token-meter/app/build.sh; native --smoke
+dist/Token Meter.app: replacing existing signature
+Built: /Users/bot/token_meter/builds/token-meter/app/dist/Token Meter.app
+PASS: 30 native window, menu, live usage and manual scenario checks
+EXIT_CODE: 0

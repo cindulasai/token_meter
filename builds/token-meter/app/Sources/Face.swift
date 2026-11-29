@@ -1,14 +1,25 @@
 import AppKit
 
 enum FacePainter {
-    static func draw(_ mood: TokenMood, in rect: NSRect, alarm: Bool, animate: Bool) {
+    static func draw(_ mood: TokenMood, in rect: NSRect, alarm: Bool, animate: Bool, claude: Bool = false) {
         NSGraphicsContext.saveGraphicsState()
         defer { NSGraphicsContext.restoreGraphicsState() }
         let transform = AffineTransform(translationByX: rect.minX + (alarm && animate ? sin(Date.timeIntervalSinceReferenceDate * 28) * 2 : 0), byY: rect.minY)
         (transform as NSAffineTransform).concat()
         NSAffineTransform(scale: rect.width / 100).concat()
-        let color: NSColor = alarm || mood == .panic || mood == .spent ? .systemOrange : mood == .worried || mood == .uneasy ? NSColor(srgbRed: 1, green: 0.79, blue: 0.25, alpha: 1) : NSColor(srgbRed: 0.48, green: 0.91, blue: 0.74, alpha: 1)
-        color.setFill(); NSBezierPath(ovalIn: NSRect(x: 5, y: 5, width: 90, height: 90)).fill()
+        let color: NSColor = claude ? NSColor(srgbRed: 0.91, green: alarm ? 0.43 : 0.62, blue: alarm ? 0.22 : 0.48, alpha: 1) : alarm || mood == .panic || mood == .spent ? .systemOrange : mood == .worried || mood == .uneasy ? NSColor(srgbRed: 1, green: 0.79, blue: 0.25, alpha: 1) : NSColor(srgbRed: 0.48, green: 0.91, blue: 0.74, alpha: 1)
+        let body: NSBezierPath
+        if claude {
+            body = NSBezierPath()
+            for i in 0..<24 {
+                let angle = CGFloat(i) * .pi / 12
+                let radius: CGFloat = i.isMultiple(of: 2) ? 48 : 37
+                let point = NSPoint(x: 50 + cos(angle) * radius, y: 50 + sin(angle) * radius)
+                if i == 0 { body.move(to: point) } else { body.line(to: point) }
+            }
+            body.close()
+        } else { body = NSBezierPath(ovalIn: NSRect(x: 5, y: 5, width: 90, height: 90)) }
+        NSGradient(starting: color.blended(withFraction: 0.15, of: .black)!, ending: color.blended(withFraction: 0.12, of: .white)!)!.draw(in: body, angle: 90)
         NSColor.white.withAlphaComponent(0.2).setFill(); NSBezierPath(ovalIn: NSRect(x: 21, y: 61, width: 34, height: 23)).fill()
         let ink = NSColor(srgbRed: 0.09, green: 0.13, blue: 0.17, alpha: 1)
         func stroke(_ points: [NSPoint], width: CGFloat = 5) {

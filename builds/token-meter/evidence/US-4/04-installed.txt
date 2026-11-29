@@ -1,0 +1,5 @@
+COMMAND: installed TokenMeter --probe and --probe-claude; startup and signature validation
+Session usage: available · Account windows: 1
+Session usage: available · Account windows: 1
+/Users/bot/Library/LaunchAgents/com.cindulasai.TokenMeter.login.plist: OK
+EXIT_CODE: 0

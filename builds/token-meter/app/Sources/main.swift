@@ -36,7 +36,18 @@ final class MeterView: NSView {
 }
 
 final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
-    let prefs = CommandLine.arguments.contains("--smoke") ? UserDefaults(suiteName: "com.cindulasai.TokenMeter.Smoke")! : UserDefaults.standard
+    let provider: UsageProvider
+    let prefs: UserDefaults
+    let preferenceDomain: String
+    var companion: AppController?
+    init(provider: UsageProvider = .codex) {
+        self.provider = provider
+        let smoke = CommandLine.arguments.contains("--smoke") ? ".Smoke" : ""
+        preferenceDomain = "com.cindulasai.TokenMeter" + smoke + (provider == .claude ? ".Claude" : "")
+        prefs = provider == .codex && smoke.isEmpty ? .standard : UserDefaults(suiteName: preferenceDomain)!
+        super.init()
+        if provider == .claude { accent = "coral" }
+    }
     var panel: MeterPanel!
     var view: MeterView!
     var status: NSStatusItem!
@@ -76,7 +87,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
     var mood: TokenMood { TokenMood.forUsage(usedPercent) }
-    var tips: [TokenTip] { TokenCoach.tips(prompt: snapshot.prompt, usage: snapshot.promptUsage) }
+    var tips: [TokenTip] {
+        TokenCoach.tips(prompt: snapshot.prompt, usage: snapshot.promptUsage).map { TokenTip(title: $0.title, action: provider == .claude ? $0.action.replacingOccurrences(of: "AGENTS.md", with: "CLAUDE.md") : $0.action) }
+    }
     var dropKey: String {
         if metric == "manual" { return "manual:\(budget.limit)" }
         if metric == "context" { return "context:\(snapshot.sessionName ?? "none"):\(snapshot.session?.contextWindow ?? 0)" }
@@ -89,7 +102,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var budget = ManualBudget(used: 0, limit: 1000000)
     var source: URL {
         if let saved = prefs.string(forKey: "source") { return URL(fileURLWithPath: saved) }
-        return URL(fileURLWithPath: ProcessInfo.processInfo.environment["CODEX_HOME"] ?? NSHomeDirectory() + "/.codex").appendingPathComponent("sessions")
+        return provider.defaultRoot
     }
     var quota: Quota? {
         let values = snapshot.quotas
@@ -121,6 +134,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var ink: NSColor { dark ? NSColor(white: 0.96, alpha: 1) : NSColor(white: 0.10, alpha: 1) }
     var tint: NSColor {
         switch accent {
+        case "coral": return NSColor(srgbRed: 0.87, green: 0.53, blue: 0.40, alpha: 1)
         case "blue": return NSColor(srgbRed: 0.35, green: 0.66, blue: 1, alpha: 1)
         case "violet": return NSColor(srgbRed: 0.72, green: 0.58, blue: 1, alpha: 1)
         case "orange": return NSColor(srgbRed: 1, green: 0.65, blue: 0.3, alpha: 1)
@@ -133,11 +147,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if CommandLine.arguments.contains("--smoke") { prefs.removePersistentDomain(forName: "com.cindulasai.TokenMeter.Smoke") }
+        if CommandLine.arguments.contains("--smoke") { prefs.removePersistentDomain(forName: preferenceDomain) }
         load()
-        reader = UsageReader(root: source)
+        reader = UsageReader(root: source, provider: provider)
         panel = MeterPanel(contentRect: NSRect(x: 0, y: 0, width: 192, height: 72), styleMask: [.borderless, .resizable, .nonactivatingPanel], backing: .buffered, defer: false)
-        panel.title = "Token Meter"
+        panel.title = "Token Meter · \(provider.title)"
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true
@@ -166,7 +180,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(woke), name: NSWorkspace.didWakeNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(screenChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
         DistributedNotificationCenter.default().addObserver(self, selector: #selector(recover), name: NSNotification.Name("com.cindulasai.TokenMeter.show"), object: nil)
-        if CommandLine.arguments.contains("--smoke") { runSmoke() }
+        if provider == .codex {
+            companion = AppController(provider: .claude)
+            companion?.applicationDidFinishLaunching(notification)
+            if CommandLine.arguments.contains("--smoke") { runSmoke() }
+        }
     }
     func load() {
         mode = prefs.string(forKey: "mode") ?? mode
@@ -212,7 +230,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func dock() {
         let screen = panel.screen ?? NSScreen.main ?? NSScreen.screens.first!
         let f = screen.visibleFrame
-        panel.setFrameOrigin(NSPoint(x: f.maxX - panel.frame.width - 16, y: f.minY + 16))
+        let offset: CGFloat = provider == .claude ? ((NSApp.delegate as? AppController)?.panel?.frame.height ?? 72) + 10 : 0
+        panel.setFrameOrigin(NSPoint(x: f.maxX - panel.frame.width - 16, y: f.minY + 16 + offset))
         saveFrame()
     }
     func keepOnScreen() {
@@ -258,13 +277,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         view.needsDisplay = true
         let value = percent.map { String(format: "%.0f%%", $0) } ?? "Unavailable"
         let recent = Date() < dropUntil ? (previewAlert ? "DEMO · " : "") + String(format: "⚠ %.0f percentage points of budget spent in ≤60s\n", lastDrop) : ""
-        let text = "\(recent)Codex · \(metricTitle) · \(value) \(remaining ? "remaining" : "used")\n\(mood.label)\n\(detailText)\nTip: \(tips.first!.title)\nRight-click → Live token-saving coach for suggestions"
+        let text = "\(recent)\(provider.title) · \(metricTitle) · \(value) \(remaining ? "remaining" : "used")\n\(mood.label)\n\(detailText)\nTip: \(tips.first!.title)\nRight-click → Live token-saving coach for suggestions"
         view.toolTip = text
-        view.setAccessibilityLabel("Codex \(metricTitle)")
+        view.setAccessibilityLabel("\(provider.title) \(metricTitle)")
         view.setAccessibilityValue(recent + value + (remaining ? " remaining. " : " used. ") + mood.label)
         status.button?.toolTip = text
-        status.button?.image = NSImage(systemSymbolName: Date() < dropUntil ? "exclamationmark.triangle.fill" : "chart.bar.fill", accessibilityDescription: "Token Meter")
-        status.button?.contentTintColor = Date() < dropUntil ? .systemOrange : nil
+        status.button?.image = NSImage(systemSymbolName: Date() < dropUntil ? "exclamationmark.triangle.fill" : provider == .claude ? "sun.max.fill" : "chart.bar.fill", accessibilityDescription: "\(provider.title) Token Meter")
+        status.button?.contentTintColor = Date() < dropUntil ? .systemOrange : provider == .claude ? tint : nil
         updateCoach()
     }
     func triggerDrop(_ amount: Double, preview: Bool = false) {
@@ -289,7 +308,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func openCoach() {
         if coachPanel == nil {
             let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 460, height: 420), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-            p.title = "Token-saving coach · local & live"; p.minSize = NSSize(width: 360, height: 250); p.isReleasedWhenClosed = false
+            p.title = "\(provider.title) token coach · local & live"; p.minSize = NSSize(width: 360, height: 250); p.isReleasedWhenClosed = false
             let scroll = NSScrollView(frame: p.contentView!.bounds); scroll.autoresizingMask = [.width, .height]; scroll.hasVerticalScroller = true
             let text = NSTextView(frame: scroll.bounds); text.isEditable = false; text.isSelectable = true
             text.autoresizingMask = [.width]; text.isVerticallyResizable = true; text.isHorizontallyResizable = false
@@ -303,7 +322,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func updateCoach() {
         guard let coachText else { return }
         let profile = snapshot.prompt
-        let summary = profile.map { "Latest prompt: \($0.characters) characters · ~\($0.estimatedTokens) estimated tokens\nPrompt report: \($0.timestamp.formatted(date: .omitted, time: .standard))" } ?? "Waiting for a local Codex prompt."
+        let summary = profile.map { "Latest prompt: \($0.characters) characters · ~\($0.estimatedTokens) estimated tokens\nPrompt report: \($0.timestamp.formatted(date: .omitted, time: .standard))" } ?? "Waiting for a local \(provider.title) prompt."
         let text = "SPEND LESS, KEEP THE INTENT\n\n\(summary)\n\n" + tips.enumerated().map { "\($0.offset + 1). \($0.element.title)\n\($0.element.action)" }.joined(separator: "\n\n") + "\n\nLOCAL ONLY · Checked every \(Int(interval))s. Rule-based suggestions, not a model review; no extra tokens spent. Character-based token estimates are approximate. Reported input/output refers to the last turn in this prompt's conversation and may precede the prompt. No prompt text is stored or uploaded."
         if text != lastCoachText { coachText.string = text; lastCoachText = text }
     }
@@ -313,10 +332,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
             guard let session = snapshot.session, let n = session.last, let max = session.contextWindow else { return snapshot.error ?? "Context usage unavailable" }
             return "\(Quantity.format(Double(n))) / \(Quantity.format(Double(max))) context tokens"
         }
-        guard let quota else { return snapshot.error ?? "This quota window has not been reported by Codex." }
+        guard let quota else { return snapshot.error ?? "This quota window has not been reported by \(provider.title)." }
         guard let reset = quota.resets else { return "Latest reported account usage" }
         let formatter = DateFormatter(); formatter.dateFormat = "EEE h:mm a"
-        return quota.percent() == nil ? "Expired · waiting for Codex update" : "Resets \(formatter.string(from: reset))"
+        return quota.percent() == nil ? "Expired · waiting for \(provider.title) update" : "Resets \(formatter.string(from: reset))"
     }
 
     func draw(in rect: NSRect) {
@@ -336,7 +355,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let x: CGFloat = showFace ? faceSize + 7 : 3
             let available = rect.width - x - 3
             let size: CGFloat = min(rect.height * 0.56, available / 2.8) * min(CGFloat(fontScale), 1.1)
-            if showFace { FacePainter.draw(mood, in: NSRect(x: 4, y: (rect.height - faceSize) / 2, width: faceSize, height: faceSize), alarm: alarm, animate: motionAllowed) }
+            if showFace { FacePainter.draw(mood, in: NSRect(x: 4, y: (rect.height - faceSize) / 2, width: faceSize, height: faceSize), alarm: alarm, animate: motionAllowed, claude: provider == .claude) }
             text(value, NSRect(x: x, y: (rect.height - size * 1.25) / 2, width: available, height: size * 1.4), size: size, weight: .semibold, color: percent == nil ? ink.withAlphaComponent(0.5) : valueColor, align: .center, mono: true)
             if mode != "percent" { bar(NSRect(x: 10, y: 4, width: rect.width - 20, height: 2)) }
         } else {
@@ -345,18 +364,18 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let detailed = mode == "detailed" && h >= 128
             let headerY = h - 24
             tint.setFill(); NSBezierPath(ovalIn: NSRect(x: pad, y: headerY + 4, width: 5, height: 5)).fill()
-            text("CODEX", NSRect(x: pad + 11, y: headerY, width: 64, height: 15), size: 9 * fontScale, weight: .bold, color: ink.withAlphaComponent(0.60))
+            text(provider.title.uppercased(), NSRect(x: pad + 11, y: headerY, width: 64, height: 15), size: 9 * fontScale, weight: .bold, color: ink.withAlphaComponent(0.60))
             text(alarm ? (previewAlert ? "DEMO ALERT" : String(format: "FAST −%.0fpp", lastDrop)) : metricTitle.uppercased(), NSRect(x: 82, y: headerY, width: rect.width - 95, height: 15), size: 9 * fontScale, weight: .medium, color: alarm ? .systemOrange : ink.withAlphaComponent(0.44), align: .right)
             let valueY = h - 51
             text(value, NSRect(x: pad - 1, y: valueY, width: rect.width * 0.57, height: 31), size: 25 * fontScale, weight: .semibold, color: valueColor, mono: true)
             let faceWidth: CGFloat = showFace ? 40 : 0
             text(remaining ? "left" : "used", NSRect(x: rect.width * 0.48, y: valueY + 4, width: rect.width * 0.52 - pad - faceWidth, height: 18), size: 10 * fontScale, color: ink.withAlphaComponent(0.5), align: .right)
-            if showFace { FacePainter.draw(mood, in: NSRect(x: rect.width - 44, y: valueY + 1, width: 30, height: 30), alarm: alarm, animate: motionAllowed) }
+            if showFace { FacePainter.draw(mood, in: NSRect(x: rect.width - 44, y: valueY + 1, width: 30, height: 30), alarm: alarm, animate: motionAllowed, claude: provider == .claude) }
             bar(NSRect(x: pad, y: h - 59, width: rect.width - 2 * pad, height: 3))
             if detailed {
                 text(detailText, NSRect(x: pad, y: h - 81, width: rect.width - 2 * pad, height: 16), size: 10 * fontScale, color: ink.withAlphaComponent(0.6))
                 let total = snapshot.session?.total.map { Quantity.format(Double($0)) } ?? "—"
-                text("Session tokens", NSRect(x: pad, y: h - 105, width: rect.width - 2 * pad, height: 16), size: 10 * fontScale, color: ink.withAlphaComponent(0.45))
+                text(snapshot.session?.countTitle ?? "Reported tokens", NSRect(x: pad, y: h - 105, width: rect.width - 2 * pad, height: 16), size: 10 * fontScale, color: ink.withAlphaComponent(0.45))
                 text(total, NSRect(x: pad, y: h - 105, width: rect.width - 2 * pad, height: 16), size: 10 * fontScale, weight: .medium, color: ink.withAlphaComponent(0.8), align: .right, mono: true)
                 let stamp = snapshot.session?.timestamp.formatted(date: .omitted, time: .shortened) ?? "Waiting"
                 text("TIP · \(tips.first?.title ?? stamp)", NSRect(x: pad, y: 12, width: rect.width - 2 * pad, height: 14), size: 8 * fontScale, weight: .medium, color: tint.withAlphaComponent(0.7))
@@ -395,7 +414,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func makeMenu() -> NSMenu {
         let menu = NSMenu(); menu.autoenablesItems = false
         let amount = percent.map { String(format: "%.0f%%", $0) } ?? "Unavailable"
-        menu.addItem(item("Codex · \(metricTitle) · \(amount) \(remaining ? "left" : "used")", enabled: false))
+        menu.addItem(item("\(provider.title) · \(metricTitle) · \(amount) \(remaining ? "left" : "used")", enabled: false))
         menu.addItem(item(detailText, enabled: false))
         menu.addItem(item(mood.label, enabled: false))
         if Date() < dropUntil { menu.addItem(item((previewAlert ? "Demo: " : "") + String(format: "⚠ −%.0fpp remaining in ≤60 seconds", lastDrop), enabled: false)) }
@@ -408,7 +427,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         menu.addItem(submenu("Sudden-drop alerts", [("Enabled", "alerts", dropAlerts), ("Alert sound", "sound", alertSound), ("Sensitive · 3pp / minute", "threshold:3", dropThreshold == 3), ("Default · 5pp / minute", "threshold:5", dropThreshold == 5), ("Large drops · 10pp / minute", "threshold:10", dropThreshold == 10), ("Preview alert", "preview", false), ("Dismiss alert", "dismiss", false)]))
         menu.addItem(submenu("Size", [("Tiny · 48 × 24", "size:tiny", false), ("Small · 80 × 32", "size:small", false), ("Compact · 192 × 72", "size:compact", false), ("Detailed · 248 × 152", "size:detailed", false)]))
         menu.addItem(submenu("Appearance", [("Dark", "theme:dark", theme == "dark"), ("Light", "theme:light", theme == "light"), ("Follow system", "theme:system", theme == "system")]))
-        menu.addItem(submenu("Accent", ["mint", "blue", "violet", "orange"].map { ($0.capitalized, "accent:\($0)", accent == $0) }))
+        menu.addItem(submenu("Accent", ["mint", "coral", "blue", "violet", "orange"].map { ($0.capitalized, "accent:\($0)", accent == $0) }))
         menu.addItem(submenu("Opacity", [0.4, 0.65, 0.85, 0.92, 1.0].map { ("\(Int($0 * 100))%", "opacity:\($0)", abs(opacity - $0) < 0.01) }))
         menu.addItem(submenu("Text size", [("Smaller", "font:0.85", fontScale == 0.85), ("Default", "font:1.0", fontScale == 1), ("Larger", "font:1.2", fontScale == 1.2)]))
         menu.addItem(.separator())
@@ -422,9 +441,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         menu.addItem(item("Click through · recover from menu bar", "click", checked: clickThrough))
         menu.addItem(item("Move to bottom right", "dock"))
         menu.addItem(item(panel.isVisible ? "Hide meter" : "Show meter", "visibility"))
+        menu.addItem(item("Show both meters", "both"))
         menu.addItem(submenu("Refresh interval", [1.0, 2, 5, 15, 30].map { ("\(Int($0)) second\($0 == 1 ? "" : "s")", "interval:\($0)", interval == $0) }))
         menu.addItem(item("Refresh now", "refresh"))
-        menu.addItem(item("Choose Codex sessions folder…", "source"))
+        menu.addItem(item("Choose \(provider.title) sessions folder…", "source"))
+        if provider == .claude { menu.addItem(item("Connect Claude Code usage feed…", "connect")) }
         menu.addItem(item("Launch at login", "startup", checked: StartupRegistration.enabled))
         menu.addItem(.separator())
         menu.addItem(item("How to use…", "help"))
@@ -454,6 +475,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         case "preview": triggerDrop(dropThreshold, preview: true)
         case "dismiss": resetAlertBaseline()
         case "coach": openCoach()
+        case "both":
+            let root = NSApp.delegate as? AppController
+            root?.recover(); root?.companion?.recover()
+        case "connect": connectClaude()
         case "startup":
             do { try StartupRegistration.setEnabled(!StartupRegistration.enabled) }
             catch { alert("Could not change launch at login", error.localizedDescription) }
@@ -477,7 +502,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         case "budget": manualEntry(addOnly: false)
         case "source": chooseSource()
         case "details": showDetails()
-        case "help": alert("Small by design", "Drag anywhere to move. Drag the lower-right corner to resize, down to 48 × 24 points. Double-click to switch compact / percentage mode. Option-scroll changes text size.\n\nRight-click for every setting. The menu-bar chart icon always lets you recover a hidden or click-through meter.\n\nAccount percentages come from Codex's local reports. Context is the latest reported conversation, not account quota. Manual budgets are yours to edit. Updates arrive when Codex writes usage; the meter never spends tokens to refresh.")
+        case "help": alert("Small by design", "Drag anywhere to move. Drag the lower-right corner to resize, down to 48 × 24 points. Double-click to switch compact / percentage mode. Option-scroll changes text size.\n\nRight-click for every setting. The menu-bar chart icon always lets you recover a hidden or click-through meter.\n\nAccount percentages come from each provider's local reports. Context is the latest reported conversation, not account quota. Manual budgets are yours to edit. Updates arrive when the provider writes usage; the meter never spends tokens to refresh.")
         case "quit": NSApp.terminate(nil)
         default: break
         }
@@ -493,7 +518,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         save()
     }
     func manualEntry(addOnly: Bool) {
-        let a = NSAlert(); a.messageText = addOnly ? "Add Codex tokens" : "Your token budget"
+        let a = NSAlert(); a.messageText = addOnly ? "Add \(provider.title) tokens" : "Your \(provider.title) token budget"
         a.informativeText = addOnly ? "Add to your manual total. Supports 10k, 1.5m, or plain numbers." : "Set tokens used and your limit. This is a personal budget, separate from reported account quota."
         a.addButton(withTitle: addOnly ? "Add tokens" : "Save budget"); a.addButton(withTitle: "Cancel")
         let container = NSView(frame: NSRect(x: 0, y: 0, width: 280, height: addOnly ? 54 : 110))
@@ -516,10 +541,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func chooseSource() {
         let picker = NSOpenPanel(); picker.canChooseDirectories = true; picker.canChooseFiles = false
         picker.allowsMultipleSelection = false; picker.showsHiddenFiles = true
-        picker.message = "Choose Codex's sessions folder (usually ~/.codex/sessions)."
+        picker.message = "Choose \(provider.title)'s sessions folder (usually \(provider.defaultRoot.path))."
         picker.directoryURL = source; NSApp.activate(ignoringOtherApps: true)
         if picker.runModal() == .OK, let url = picker.url {
-            prefs.set(url.path, forKey: "source"); reader = UsageReader(root: url); snapshot = UsageSnapshot(); resetAlertBaseline(); refresh()
+            prefs.set(url.path, forKey: "source"); reader = UsageReader(root: url, provider: provider); snapshot = UsageSnapshot(); resetAlertBaseline(); refresh()
         }
     }
     func showDetails() {
@@ -529,24 +554,39 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }.joined(separator: "\n")
         let stamp = snapshot.session?.timestamp.formatted(date: .abbreviated, time: .standard) ?? "No usage yet"
         let total = snapshot.session?.total.map { Quantity.format(Double($0)) } ?? "—"
-        alert("Codex usage", "\(lines.isEmpty ? "No account quota reported." : lines)\n\n\(detailText)\nLatest conversation total: \(total) tokens\nLast token report: \(stamp)\n\nSource: \(source.path)\n\nReports update when Codex writes usage. Account quota and conversation context are different measurements. Cached and reasoning tokens are already included in reported totals.")
+        alert("\(provider.title) usage", "\(lines.isEmpty ? "No account quota reported." : lines)\n\n\(detailText)\n\(snapshot.session?.countTitle ?? "Reported tokens"): \(total)\nLast report: \(stamp)\n\nSource: \(source.path)\n\nReports update when the provider writes usage. Account quota and conversation context are different measurements. No quota percentages are inferred from token counts.")
     }
     func alert(_ title: String, _ message: String) {
         let a = NSAlert(); a.messageText = title; a.informativeText = message; a.addButton(withTitle: "OK")
         NSApp.activate(ignoringOtherApps: true); a.runModal()
     }
-    func applicationWillTerminate(_ notification: Notification) { saveFrame(); save() }
+    func applicationWillTerminate(_ notification: Notification) { saveFrame(); save(); companion?.saveFrame(); companion?.save() }
+
+    func connectClaude() {
+        guard let script = Bundle.main.url(forResource: "claude_bridge", withExtension: "py") else { alert("Claude connector missing", "Rebuild the app to include its Claude connector."); return }
+        let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/python3"); p.arguments = [script.path, "--install"]
+        let output = Pipe(); p.standardOutput = output; p.standardError = output
+        do {
+            try p.run(); p.waitUntilExit()
+            let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            alert(p.terminationStatus == 0 ? "Claude Code connected" : "Could not connect Claude Code", text)
+        } catch { alert("Could not connect Claude Code", error.localizedDescription) }
+    }
 
     // Native smoke exercises actual menus, window levels, minimum dimensions, modes and persistence.
     func runSmoke(attempt: Int = 0) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
             // Cold log discovery can exceed a second; wait for actual readiness, not a fixed sleep.
-            if self.reading && attempt < 50 { self.runSmoke(attempt: attempt + 1); return }
+            if (self.reading || self.companion?.reading == true || self.snapshot.session == nil) && attempt < 75 { self.runSmoke(attempt: attempt + 1); return }
             var tests = 0
             func check(_ condition: Bool, _ name: String) {
                 guard condition else { print("FAIL: \(name)"); exit(1) }; tests += 1
             }
             check(self.panel.isVisible, "visible overlay")
+            check(self.companion?.panel.isVisible == true, "Claude and Codex both visible")
+            check(self.companion?.provider == .claude && self.companion?.preferenceDomain != self.preferenceDomain, "independent Claude preferences")
+            check(self.companion?.source != self.source, "independent provider data sources")
+            if self.companion?.snapshot.quotas.isEmpty == true { check(self.companion?.usedPercent == nil, "missing Claude quota stays unavailable") }
             check(self.interval == 1 && self.timer?.timeInterval == 1, "one-second refresh and migration")
             check(self.showFace && self.dropAlerts, "face and alerts enabled by default")
             check(self.panel.level == .floating, "always on top")
@@ -610,6 +650,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 image.unlockFocus()
                 if let data = image.tiffRepresentation, let rep = NSBitmapImageRep(data: data), let png = rep.representation(using: .png, properties: [:]) { try? png.write(to: URL(fileURLWithPath: output + ".faces.png")) }
             }
+            if let directory = ProcessInfo.processInfo.environment["TOKEN_METER_DEMO_DIR"], let claude = self.companion {
+                renderReadmeSamples(codex: self, claude: claude, directory: URL(fileURLWithPath: directory))
+            }
             print("PASS: \(tests) native window, menu, live usage and manual scenario checks")
             NSApp.terminate(nil)
         }
@@ -620,9 +663,9 @@ if CommandLine.arguments.contains("--enable-startup") {
     do { try StartupRegistration.setEnabled(true); print("Launch at login enabled"); exit(0) }
     catch { fputs("\(error.localizedDescription)\n", stderr); exit(1) }
 }
-if CommandLine.arguments.contains("--probe") {
-    let root = URL(fileURLWithPath: ProcessInfo.processInfo.environment["CODEX_HOME"] ?? NSHomeDirectory() + "/.codex").appendingPathComponent("sessions")
-    let value = UsageReader(root: root).read()
+if CommandLine.arguments.contains("--probe") || CommandLine.arguments.contains("--probe-claude") {
+    let provider: UsageProvider = CommandLine.arguments.contains("--probe-claude") ? .claude : .codex
+    let value = UsageReader(root: provider.defaultRoot, provider: provider).read()
     print("Session usage: \(value.session == nil ? "unavailable" : "available") · Account windows: \(value.quotas.count)")
     exit(value.session == nil ? 1 : 0)
 }

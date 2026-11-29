@@ -90,6 +90,35 @@ Thread.sleep(forTimeInterval: 1.1)
 check(reader.read().session?.total == 3300, "new session discovered on one-second scan")
 check(drops.observe(used: 99, key: "context:new-session", at: now.addingTimeInterval(65)) == nil, "unchanged readings cannot re-alert after cooldown")
 check(TokenMood.forUsage(Double.nan) == .unknown, "invalid mood data remains unknown")
+let claudeLine = #"{"type":"assistant","timestamp":"2026-11-29T21:00:36Z","message":{"usage":{"input_tokens":10,"cache_creation_input_tokens":20,"cache_read_input_tokens":30,"output_tokens":5}}}"#
+let claudeSample = UsageSample.parseClaude(claudeLine)!
+check(claudeSample.input == 60 && claudeSample.total == 65, "Claude fresh/write/read input counted once")
+check(claudeSample.contextPercent == nil && claudeSample.countTitle == "Last turn tokens", "Claude transcript never invents context size or cumulative total")
+check(UsageSample.parseClaude(claudeLine.replacingOccurrences(of: "\"input_tokens\":10", with: "\"input_tokens\":true")) == nil, "Claude boolean input rejected")
+check(UsageSample.parseClaude(claudeLine.replacingOccurrences(of: "\"output_tokens\":5", with: "\"output_tokens\":-1")) == nil, "Claude negative output rejected")
+let claudeStatus: [String: Any] = ["recorded_at": "2026-11-29T21:00:37Z", "session_id": "new-session", "context_window": ["context_window_size": 200, "used_percentage": 80.0, "current_usage": ["input_tokens": 10, "cache_creation_input_tokens": 20, "cache_read_input_tokens": 30, "output_tokens": 5]], "rate_limits": ["five_hour": ["used_percentage": 25.0, "resets_at": 2000000000], "seven_day": ["used_percentage": 45.0, "resets_at": 2000000000]]]
+let cs = UsageSample.parseClaudeStatus(claudeStatus)!
+check(cs.contextPercent == 80 && cs.last == 60, "Claude authoritative context percentage")
+check(cs.quotas.map { $0.minutes } == [300, 10080], "Claude actual account windows mapped")
+check(cs.quotas.allSatisfy { $0.percent(at: Date(timeIntervalSince1970: 2000000001)) == nil }, "Claude quotas expire")
+let claudePrompt = #"{"type":"user","timestamp":"2026-11-29T21:00:36Z","message":{"content":[{"type":"tool_result","content":"secret tool result"},{"type":"text","text":"Fix bug; diff only."}]}}"#
+check(PromptProfile.parseClaude(claudePrompt)?.characters == 19, "Claude coach excludes tool results")
+let claudeRoot = tmp.appendingPathComponent("claude")
+let statusRoot = tmp.appendingPathComponent("status")
+try FileManager.default.createDirectory(at: claudeRoot, withIntermediateDirectories: true)
+try FileManager.default.createDirectory(at: statusRoot, withIntermediateDirectories: true)
+try (claudeLine + "\n" + claudePrompt + "\n").write(to: claudeRoot.appendingPathComponent("new-session.jsonl"), atomically: true, encoding: .utf8)
+try JSONSerialization.data(withJSONObject: claudeStatus).write(to: statusRoot.appendingPathComponent("test.json"))
+let cr = UsageReader(root: claudeRoot, provider: .claude, statusRoot: statusRoot).read()
+check(cr.session?.contextPercent == 80 && cr.quotas.count == 2, "Claude transcript and status feed combined")
+check(cr.prompt?.characters == 19, "Claude live local coach")
+check(UsageReader(root: tmp.appendingPathComponent("missing-claude"), provider: .claude, statusRoot: statusRoot).read().quotas.count == 2, "Claude status works without transcript access")
+let emptyClaude: [String: Any] = ["recorded_at": "2026-11-29T21:00:37Z", "context_window": ["context_window_size": 200000, "total_input_tokens": 0, "total_output_tokens": 0]]
+check(UsageSample.parseClaudeStatus(emptyClaude)?.contextPercent == nil, "Claude pre-response zeros never fabricate context usage")
+let subagents = claudeRoot.appendingPathComponent("subagents")
+try FileManager.default.createDirectory(at: subagents, withIntermediateDirectories: true)
+try (claudeLine.replacingOccurrences(of: "21:00:36", with: "22:00:36") + "\n").write(to: subagents.appendingPathComponent("agent.jsonl"), atomically: true, encoding: .utf8)
+check(UsageReader(root: claudeRoot, provider: .claude, statusRoot: statusRoot).read().sessionName == "new-session", "Claude main view excludes subagent transcripts")
 print("PASS: \(checks) usage, budget and file-reader checks")
 if CommandLine.arguments.contains("--live") {
     let source = URL(fileURLWithPath: ProcessInfo.processInfo.environment["CODEX_HOME"] ?? NSHomeDirectory() + "/.codex").appendingPathComponent("sessions")
@@ -97,4 +126,11 @@ if CommandLine.arguments.contains("--live") {
     check(live.session != nil, "real local session has token usage")
     check(!live.quotas.isEmpty, "real local session has account quota")
     print("PASS: live local Codex usage and quota discovered (values omitted for privacy)")
+}
+if CommandLine.arguments.contains("--live-claude") {
+    let live = UsageReader(root: UsageProvider.claude.defaultRoot, provider: .claude).read()
+    check(live.session != nil, "real Claude usage discovered")
+    check(live.session?.contextPercent != nil, "real Claude context percentage supplied")
+    check(live.quotas.contains { $0.percent() != nil }, "real Claude account window supplied")
+    print("PASS: live Claude context and account quota available (values omitted for privacy)")
 }

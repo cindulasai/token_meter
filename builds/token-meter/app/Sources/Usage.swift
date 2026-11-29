@@ -1,12 +1,12 @@
 import Foundation
 import CoreFoundation
 
-private func number(_ value: Any?) -> Double? {
+func number(_ value: Any?) -> Double? {
     guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
           n.doubleValue.isFinite, n.doubleValue >= 0 else { return nil }
     return n.doubleValue
 }
-private func integer(_ value: Any?) -> Int? {
+func integer(_ value: Any?) -> Int? {
     guard let n = number(value), n < Double(Int.max), n.rounded() == n else { return nil }
     return Int(n)
 }
@@ -32,7 +32,10 @@ struct UsageSample {
     let input: Int?
     let cachedInput: Int?
     let output: Int?
+    var reportedContext: Double? = nil
+    var countTitle = "Session tokens"
     var contextPercent: Double? {
+        if let reportedContext { return reportedContext }
         guard let last, last >= 0, let window = contextWindow, window > 0 else { return nil }
         return min(100, max(0, Double(last) / Double(window) * 100))
     }
@@ -165,6 +168,8 @@ struct UsageDropDetector {
 // Reads only bounded tails of recent session files; never opens auth.json or conversation APIs.
 final class UsageReader {
     let root: URL
+    let provider: UsageProvider
+    let statusRoot: URL?
     private var files: [URL] = []
     private var enumerated = Date.distantPast
     private struct CachedLog {
@@ -175,19 +180,20 @@ final class UsageReader {
         let remainder: Data
     }
     private var cache: [URL: CachedLog] = [:]
-    init(root: URL) { self.root = root }
+    init(root: URL, provider: UsageProvider = .codex, statusRoot: URL? = nil) { self.root = root; self.provider = provider; self.statusRoot = statusRoot }
     func read() -> UsageSnapshot {
         let fm = FileManager.default
         guard fm.fileExists(atPath: root.path) else {
-            return UsageSnapshot(error: "No Codex sessions found. Choose the sessions folder from the menu.")
+            return mergeClaudeStatus(UsageSnapshot(error: "No \(provider.title) sessions found. Choose the sessions folder from the menu."))
         }
         if Date().timeIntervalSince(enumerated) >= 1 {
             enumerated = Date()
             var candidates: [(URL, Date)] = []
             guard let iterator = fm.enumerator(at: root, includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey], options: [.skipsHiddenFiles]) else {
-                return UsageSnapshot(error: "Cannot read the Codex sessions folder.")
+                return mergeClaudeStatus(UsageSnapshot(error: "Cannot read the \(provider.title) sessions folder."))
             }
             for case let url as URL in iterator where url.pathExtension == "jsonl" {
+                if provider == .claude && url.pathComponents.contains("subagents") { continue }
                 if let v = try? url.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey]), v.isRegularFile == true {
                     candidates.append((url, v.contentModificationDate ?? .distantPast))
                 }
@@ -221,8 +227,11 @@ final class UsageReader {
                     var found: [UsageSample] = []
                     var prompt: PromptProfile?
                     for line in lines.reversed() {
-                        if found.count < 8, line.contains("\"token_count\""), let sample = UsageSample.parse(String(line)) { found.append(sample) }
-                        if prompt == nil, line.contains("\"user\"") || line.contains("\"user_message\"") { prompt = PromptProfile.parse(String(line)) }
+                        if found.count < 8 {
+                            let sample = provider == .codex ? (line.contains("\"token_count\"") ? UsageSample.parse(String(line)) : nil) : (line.contains("\"usage\"") ? UsageSample.parseClaude(String(line)) : nil)
+                            if let sample { found.append(sample) }
+                        }
+                        if prompt == nil, line.contains("\"user\"") || line.contains("\"user_message\"") { prompt = provider == .codex ? PromptProfile.parse(String(line)) : PromptProfile.parseClaude(String(line)) }
                         if found.count >= 8 && prompt != nil { break }
                     }
                     // Preserve a prior quota when a newer event contains only token totals (and vice versa).
@@ -238,8 +247,8 @@ final class UsageReader {
         // Select quotas independently so a token-only event cannot erase account limits.
         let quotas = all.map { $0.0 }.filter { !$0.quotas.isEmpty }.max { $0.timestamp < $1.timestamp }?.quotas ?? []
         let coached = cache.values.filter { $0.prompt != nil }.max { $0.prompt!.timestamp < $1.prompt!.timestamp }
-        return UsageSnapshot(session: newest?.0, sessionName: newest?.1, quotas: quotas,
-                             error: newest == nil ? (failed ? "Session files could not be read. Check folder permissions." : "Waiting for Codex usage. Use Codex, then refresh.") : nil,
-                             prompt: coached?.prompt, promptUsage: coached?.samples.filter { $0.total != nil }.max { $0.timestamp < $1.timestamp })
+        return mergeClaudeStatus(UsageSnapshot(session: newest?.0, sessionName: newest?.1, quotas: quotas,
+                             error: newest == nil ? (failed ? "Session files could not be read. Check folder permissions." : "Waiting for \(provider.title) usage. Use it, then refresh.") : nil,
+                             prompt: coached?.prompt, promptUsage: coached?.samples.filter { $0.total != nil }.max { $0.timestamp < $1.timestamp }))
     }
 }

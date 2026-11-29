@@ -1,5 +1,19 @@
 # Token Meter · native macOS
 
+Version 1.2 opens **Codex and Claude together**. Each owns a separate floating window, status icon, preferences domain, source reader, manual budget, alerts and coach. The main README contains illustrated setup and usage examples.
+
+## Claude data and connector
+
+Claude reads main-conversation JSONL under `~/.claude/projects` (or `$CLAUDE_CONFIG_DIR/projects`). Subagent directories are excluded. Fresh input, cache-creation input and cache-read input are added once. Transcripts establish last-turn counts, not subscription percentage or context size; those stay unavailable until the official status-line feed supplies them.
+
+Right-click the Claude widget → Connect Claude Code usage feed, or run `python3 integrations/claude_bridge.py --install`. The bridge saves the previous status-line object, keeps unrelated settings and formatting, chains the original command with its original input, and requests one-second status-line refresh. It atomically writes only allowlisted context/quota counters, report time and session identity to private local JSON files. Invalid numeric fields are rejected. Its code is bundled as an app resource.
+
+The installed bridge is under `~/.claude/token-meter/bridge.py`; run it with `--uninstall` to restore the original status line. Existing settings are backed up locally with private permissions. No settings or real usage feed files belong in this repository. Configuration is reversible and neither credentials nor auth APIs are used to obtain quota.
+
+For the same subscription account, Claude Code’s reported account allowance can reflect shared desktop/web usage; the local prompt coach reads Code transcripts only. It does not scrape Claude desktop or browser prompts. Account snapshots still depend on Code receiving fresh upstream information. API-key sessions may have no subscription quota window. Each missing window is explicitly unavailable. Context is matched to its session; it is not silently borrowed from another active Code session.
+
+The Claude mascot is an original coral starburst, rendered natively with the same expression states and alert motion as Codex’s separate round mascot. Both honor reduced motion.
+
 From this directory:
 
 ```sh
@@ -51,6 +65,7 @@ bash test.sh
 bash test.sh --live
 bash build.sh
 "dist/Token Meter.app/Contents/MacOS/TokenMeter" --probe
+"dist/Token Meter.app/Contents/MacOS/TokenMeter" --probe-claude
 "dist/Token Meter.app/Contents/MacOS/TokenMeter" --smoke
 ```
 

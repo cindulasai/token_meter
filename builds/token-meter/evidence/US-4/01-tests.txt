@@ -1,0 +1,6 @@
+COMMAND: bash builds/token-meter/app/test.sh --live --live-claude
+PASS: 78 usage, budget and file-reader checks
+PASS: live local Codex usage and quota discovered (values omitted for privacy)
+PASS: live Claude context and account quota available (values omitted for privacy)
+PASS: 16 Claude bridge privacy, preservation and installation checks
+EXIT_CODE: 0

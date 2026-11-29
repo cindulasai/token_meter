@@ -4,6 +4,7 @@
 | US-1 | F1, F4 validation | none | done |
 | US-2 | F2, F3, F4 entry, F5 | US-1 | done-self |
 | US-3 | F6, F7, F8, F9 | US-2 | done-self |
+| US-4 | F10, F11 | US-3 | done-self |
 
 ## US-1 — Accurate local usage
 Given Codex token-count JSONL, when parsed, then quota, context and total are correct without double-counting. Given malformed, missing, non-Codex or expired data, then show unavailable rather than invented usage. Given manual values, then only finite nonnegative totals and positive limits are accepted. Files: app/Sources/Usage.swift, app/Tests/main.swift, app/test.sh.
@@ -22,3 +23,11 @@ Given local records change, one-second incremental polling and discovery refresh
 - [x] Face grid, smallest badge and alarm rendering visually inspected; only synthetic face grid published.
 - [x] Installed/relaunched v1.1.0, startup plist validated and LaunchAgent bootstrapped: evidence/US-3/03-startup.txt. Next-login behavior was configured and job launch observed; no logout/reboot performed.
 Files: app/Sources/Usage.swift, Coach.swift, Face.swift, Startup.swift, main.swift, app/Tests/main.swift, app/build.sh, app/test.sh, app/README.md.
+
+## US-4 — Both providers with truthful data and illustrated onboarding
+Given launch, show independent Codex and Claude widgets, faces and settings. Given actual Claude status-line metadata, show reported context and account windows; given missing/expired/malformed data, never invent a limit or percentage. Preserve preexisting Claude status-line behavior and unrelated settings. Given public documentation, show clear labeled samples and explain source limits and useful prompt contracts.
+- [x] 78 synthetic logic checks, live Codex and Claude context/quota checks, and 16 bridge preservation/privacy checks: evidence/US-4/01-tests.txt.
+- [x] Both visible native windows, separate provider preferences/sources, and 30 native checks: evidence/US-4/03-native-readiness.txt. Earlier transient cold-read smoke failure is retained in 02-native.txt; readiness now waits for a populated report.
+- [x] Four high-resolution PNGs rendered from the app with labeled demo data, visually checked for clipping and readable content. README image references verified on disk.
+- [x] Installed/relaunched 1.2.0, preserving the existing login registration. Real Claude feed received and live parser confirmed context plus account quota without publishing values.
+Files: app/Sources/Claude.swift, Usage.swift, Coach.swift, Face.swift, Samples.swift, main.swift; app/integrations/claude_bridge.py; app/Tests; app/build.sh; app/test.sh; README.md; assets/{overview,modes,alerts,coach}.png.
