@@ -1,0 +1,52 @@
+HEAD: 369a65603ff06baa6e7bea2b0bf4f91e5c78c608
+COMMAND: rtk proxy bash test.sh
+PASS: 34 usage, budget and file-reader checks
+
+EXIT_CODE: 0
+
+COMMAND: rtk proxy swiftc Sources/Usage.swift Adversarial/main.swift -o .build/adversarial
+
+EXIT_CODE: 0
+
+COMMAND: rtk proxy .build/adversarial
+PASS: totals and context avoid double counting 
+PASS: account window correctly classified 
+PASS: expired quotas unavailable 
+PASS: malformed JSON ignored 
+PASS: other provider quota ignored 
+PASS: boolean total rejected total=nil
+PASS: boolean last-token count rejected percent=nil
+PASS: boolean usage percentage rejected percent=nil
+PASS: malformed reset never grants live quota percent=nil
+PASS: negative last-token count unavailable percent=nil
+PASS: negative quota usage unavailable percent=nil
+PASS: invalid used preserves budget: nan 
+PASS: invalid limit preserves budget: nan 
+PASS: invalid add preserves budget: nan 
+PASS: invalid used preserves budget: inf 
+PASS: invalid limit preserves budget: inf 
+PASS: invalid add preserves budget: inf 
+PASS: invalid used preserves budget: -1 
+PASS: invalid limit preserves budget: -1 
+PASS: invalid add preserves budget: -1 
+PASS: invalid used preserves budget: 1e309 
+PASS: invalid limit preserves budget: 1e309 
+PASS: invalid add preserves budget: 1e309 
+PASS: invalid used preserves budget:  
+PASS: invalid limit preserves budget:  
+PASS: invalid add preserves budget:  
+PASS: invalid used preserves budget: abc 
+PASS: invalid limit preserves budget: abc 
+PASS: invalid add preserves budget: abc 
+PASS: zero limit rejected atomically 
+PASS: limit rounding to zero rejected atomically 
+PASS: real JSONL reader uses cumulative total and last context 
+PASS: missing root does not invent usage 
+PASS: malformed and non-token events produce no usage 
+FAILURES: 0
+
+EXIT_CODE: 0
+
+COMMAND: rtk proxy git diff --exit-code 369a65603ff06baa6e7bea2b0bf4f91e5c78c608 -- builds/token-meter/app/Sources/Usage.swift builds/token-meter/app/Tests/main.swift builds/token-meter/app/test.sh
+
+EXIT_CODE: 0

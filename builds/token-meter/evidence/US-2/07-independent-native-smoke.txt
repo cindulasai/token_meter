@@ -1,0 +1,4 @@
+COMMAND: rtk proxy "builds/token-meter/app/dist/Token Meter.app/Contents/MacOS/TokenMeter" --smoke
+PASS: 20 native window, menu, live usage and manual scenario checks
+
+EXIT_CODE: 0

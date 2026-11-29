@@ -1,0 +1,6 @@
+COMMAND: clean GitHub clone; documented test/build commands; --probe
+PASS: 34 usage, budget and file-reader checks
+dist/Token Meter.app: replacing existing signature
+Built: /tmp/token-meter-clean.CAoWrf/builds/token-meter/app/dist/Token Meter.app
+Session usage: available · Account windows: 1
+EXIT_CODE: 0
