@@ -9,6 +9,8 @@ Scenarios:
 
 Features: F1 read Codex quota/context/total usage; F2 tiny floating resizable window; F3 right-click modes, appearance, source and refresh controls; F4 manual token budget; F5 saved settings and recovery via menu bar.
 
+[user, follow-up] F6 one-second local refresh with expressive faces; F7 noticeable sudden spending alerts; F8 live token-saving prompt advice; F9 launch at login, enabled on this machine. [delegated] Native vector expressions; 5pp/min remaining-budget drop threshold with reset guards; coach uses local rules and stores measurements rather than prompt text. Public source remains authorized.
+
 Out of scope: other providers, cloud accounts, billing estimates, cross-platform packaging.
 Narrowed superlative: “Resizes down to a readable 48 × 24-point badge”; no claim of smallest possible window.
 Risks: Codex log format can change (show unavailable); stale quotas (show timestamp and expiry, never invent a reset); fullscreen apps (use native floating panel across Spaces; verify on this machine where possible).

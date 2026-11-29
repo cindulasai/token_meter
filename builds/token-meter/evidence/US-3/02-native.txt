@@ -1,0 +1,3 @@
+COMMAND: native TokenMeter --smoke
+PASS: 27 native window, menu, live usage and manual scenario checks
+EXIT_CODE: 0

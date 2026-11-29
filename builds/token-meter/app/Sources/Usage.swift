@@ -29,6 +29,9 @@ struct UsageSample {
     let last: Int?
     let contextWindow: Int?
     let quotas: [Quota]
+    let input: Int?
+    let cachedInput: Int?
+    let output: Int?
     var contextPercent: Double? {
         guard let last, last >= 0, let window = contextWindow, window > 0 else { return nil }
         return min(100, max(0, Double(last) / Double(window) * 100))
@@ -56,13 +59,14 @@ struct UsageSample {
         }
         return UsageSample(timestamp: time, total: integer(total?["total_tokens"]),
                            last: integer(last?["total_tokens"]),
-                           contextWindow: integer(info?["model_context_window"]), quotas: quotas)
+                           contextWindow: integer(info?["model_context_window"]), quotas: quotas,
+                           input: integer(last?["input_tokens"]), cachedInput: integer(last?["cached_input_tokens"]), output: integer(last?["output_tokens"]))
     }
     private static let fractional: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]; return f
     }()
     private static let ordinary = ISO8601DateFormatter()
-    private static func date(_ value: String) -> Date? { fractional.date(from: value) ?? ordinary.date(from: value) }
+    static func date(_ value: String) -> Date? { fractional.date(from: value) ?? ordinary.date(from: value) }
 }
 
 enum Quantity {
@@ -102,6 +106,60 @@ struct UsageSnapshot {
     var sessionName: String?
     var quotas: [Quota] = []
     var error: String?
+    var prompt: PromptProfile?
+    var promptUsage: UsageSample?
+}
+
+enum TokenMood: String {
+    case unknown, happy, cool, focused, uneasy, worried, panic, spent
+    static func forUsage(_ used: Double?) -> TokenMood {
+        guard let used, used.isFinite else { return .unknown }
+        switch used {
+        case ..<20: return .happy
+        case ..<40: return .cool
+        case ..<60: return .focused
+        case ..<75: return .uneasy
+        case ..<90: return .worried
+        case ..<100: return .panic
+        default: return .spent
+        }
+    }
+    var label: String {
+        switch self {
+        case .unknown: return "Waiting for a token report"
+        case .happy: return "Plenty left · happy"
+        case .cool: return "Looking good · cool"
+        case .focused: return "Steady usage · focused"
+        case .uneasy: return "Getting low · uneasy"
+        case .worried: return "Running low · worried"
+        case .panic: return "Almost out · panicking"
+        case .spent: return "Budget exhausted · knocked out"
+        }
+    }
+}
+
+struct UsageDropDetector {
+    var threshold = 5.0
+    private var key = ""
+    private var history: [(Date, Double)] = []
+    private var lastAlert: Date?
+    init(threshold: Double = 5) { self.threshold = threshold }
+    mutating func observe(used: Double?, key newKey: String, at now: Date = Date()) -> Double? {
+        guard let used, used.isFinite, (0...100).contains(used) else { self = UsageDropDetector(threshold: threshold); return nil }
+        if newKey != key || history.last.map({ used < $0.1 || now < $0.0 }) == true {
+            key = newKey; history = []; lastAlert = nil
+        }
+        let previous = history.last?.1
+        history.removeAll { now.timeIntervalSince($0.0) > 60 }
+        let baseline = history.map { $0.1 }.min() ?? used
+        history.append((now, used))
+        if history.count > 128 { history.removeFirst(history.count - 128) }
+        let drop = used - baseline
+        guard previous.map({ used > $0 }) == true, drop >= threshold,
+              lastAlert.map({ now.timeIntervalSince($0) >= 30 }) ?? true else { return nil }
+        lastAlert = now; history = [(now, used)]
+        return drop
+    }
 }
 
 // Reads only bounded tails of recent session files; never opens auth.json or conversation APIs.
@@ -109,14 +167,21 @@ final class UsageReader {
     let root: URL
     private var files: [URL] = []
     private var enumerated = Date.distantPast
-    private var cache: [URL: (Date, Int, [UsageSample])] = [:]
+    private struct CachedLog {
+        let modified: Date
+        let size: Int
+        let samples: [UsageSample]
+        let prompt: PromptProfile?
+        let remainder: Data
+    }
+    private var cache: [URL: CachedLog] = [:]
     init(root: URL) { self.root = root }
     func read() -> UsageSnapshot {
         let fm = FileManager.default
         guard fm.fileExists(atPath: root.path) else {
             return UsageSnapshot(error: "No Codex sessions found. Choose the sessions folder from the menu.")
         }
-        if Date().timeIntervalSince(enumerated) > 20 {
+        if Date().timeIntervalSince(enumerated) >= 1 {
             enumerated = Date()
             var candidates: [(URL, Date)] = []
             guard let iterator = fm.enumerator(at: root, includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey], options: [.skipsHiddenFiles]) else {
@@ -133,36 +198,48 @@ final class UsageReader {
         var all: [(UsageSample, String)] = []
         var failed = false
         for url in files {
-            guard let v = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]) else { continue }
-            let modified = v.contentModificationDate ?? .distantPast
-            let size = v.fileSize ?? 0
-            if cache[url]?.0 != modified || cache[url]?.1 != size {
+            // Enumerator URLs cache resource values; stat afresh to see appends between directory scans.
+            guard let attributes = try? fm.attributesOfItem(atPath: url.path) else { continue }
+            let modified = attributes[.modificationDate] as? Date ?? .distantPast
+            let size = (attributes[.size] as? NSNumber)?.intValue ?? 0
+            if cache[url]?.modified != modified || cache[url]?.size != size {
                 do {
                     let handle = try FileHandle(forReadingFrom: url)
                     defer { try? handle.close() }
-                    // shortcut: inspect up to 4 MiB per changed file; retain last good sample if a huge tool response follows it.
-                    let start = max(0, size - 4 * 1024 * 1024)
+                    let old = cache[url]
+                    let appending = old.map { size > $0.size } ?? false
+                    // Incremental reads keep one-second polling cheap. Bound catch-up after long sleeps to 4 MiB.
+                    let start = max(appending ? old!.size : 0, size - 4 * 1024 * 1024)
                     try handle.seek(toOffset: UInt64(start))
-                    let data = try handle.readToEnd() ?? Data()
-                    let lines = String(decoding: data, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: true)
+                    var data = appending && start == old!.size ? old!.remainder : Data()
+                    data.append(try handle.readToEnd() ?? Data())
+                    let newline = data.lastIndex(of: 10)
+                    let complete = newline.map { Data(data[...$0]) } ?? Data()
+                    let tail = newline.map { Data(data[data.index(after: $0)...]) } ?? data
+                    let remainder = tail.count <= 4 * 1024 * 1024 ? tail : Data()
+                    let lines = String(decoding: complete, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: true)
                     var found: [UsageSample] = []
-                    for line in lines.reversed() where line.contains("\"token_count\"") {
-                        if let sample = UsageSample.parse(String(line)) { found.append(sample) }
-                        if found.count >= 8 { break }
+                    var prompt: PromptProfile?
+                    for line in lines.reversed() {
+                        if found.count < 8, line.contains("\"token_count\""), let sample = UsageSample.parse(String(line)) { found.append(sample) }
+                        if prompt == nil, line.contains("\"user\"") || line.contains("\"user_message\"") { prompt = PromptProfile.parse(String(line)) }
+                        if found.count >= 8 && prompt != nil { break }
                     }
                     // Preserve a prior quota when a newer event contains only token totals (and vice versa).
-                    found += cache[url]?.2 ?? []
+                    found += appending ? old?.samples ?? [] : []
                     let info = found.filter { $0.total != nil }.max { $0.timestamp < $1.timestamp }
                     let quota = found.filter { !$0.quotas.isEmpty }.max { $0.timestamp < $1.timestamp }
-                    cache[url] = (modified, size, [info, quota].compactMap { $0 })
+                    cache[url] = CachedLog(modified: modified, size: size, samples: [info, quota].compactMap { $0 }, prompt: prompt ?? (appending ? old?.prompt : nil), remainder: remainder)
                 } catch { failed = true }
             }
-            all += (cache[url]?.2 ?? []).map { ($0, url.deletingPathExtension().lastPathComponent) }
+            all += (cache[url]?.samples ?? []).map { ($0, url.deletingPathExtension().lastPathComponent) }
         }
         let newest = all.filter { $0.0.total != nil }.max { $0.0.timestamp < $1.0.timestamp }
         // Select quotas independently so a token-only event cannot erase account limits.
         let quotas = all.map { $0.0 }.filter { !$0.quotas.isEmpty }.max { $0.timestamp < $1.timestamp }?.quotas ?? []
+        let coached = cache.values.filter { $0.prompt != nil }.max { $0.prompt!.timestamp < $1.prompt!.timestamp }
         return UsageSnapshot(session: newest?.0, sessionName: newest?.1, quotas: quotas,
-                             error: newest == nil ? (failed ? "Session files could not be read. Check folder permissions." : "Waiting for Codex usage. Use Codex, then refresh.") : nil)
+                             error: newest == nil ? (failed ? "Session files could not be read. Check folder permissions." : "Waiting for Codex usage. Use Codex, then refresh.") : nil,
+                             prompt: coached?.prompt, promptUsage: coached?.samples.filter { $0.total != nil }.max { $0.timestamp < $1.timestamp })
     }
 }

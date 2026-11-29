@@ -1,0 +1,4 @@
+COMMAND: bash builds/token-meter/app/build.sh
+dist/Token Meter.app: replacing existing signature
+Built: /Users/bot/token_meter/builds/token-meter/app/dist/Token Meter.app
+EXIT_CODE: 0

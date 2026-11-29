@@ -51,7 +51,37 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var accent = "mint"
     var opacity = 0.92
     var fontScale = 1.0
-    var interval = 5.0
+    var interval = 1.0
+    var showFace = true
+    var dropAlerts = true
+    var alertSound = false
+    var animateFace = true
+    var dropThreshold = 5.0
+    var detector = UsageDropDetector()
+    var alertUntil = Date.distantPast
+    var dropUntil = Date.distantPast
+    var lastDrop = 0.0
+    var previewAlert = false
+    var animationTimer: Timer?
+    var coachPanel: NSPanel?
+    var coachText: NSTextView?
+    var lastCoachText = ""
+    var alarm: Bool { Date() < alertUntil }
+    var motionAllowed: Bool { animateFace && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    var usedPercent: Double? {
+        switch metric {
+        case "context": return snapshot.session?.contextPercent
+        case "manual": return budget.percent
+        default: return quota?.percent()
+        }
+    }
+    var mood: TokenMood { TokenMood.forUsage(usedPercent) }
+    var tips: [TokenTip] { TokenCoach.tips(prompt: snapshot.prompt, usage: snapshot.promptUsage) }
+    var dropKey: String {
+        if metric == "manual" { return "manual:\(budget.limit)" }
+        if metric == "context" { return "context:\(snapshot.sessionName ?? "none"):\(snapshot.session?.contextWindow ?? 0)" }
+        return "quota:\(quota?.minutes ?? 0):\(quota?.resets?.timeIntervalSince1970 ?? 0)"
+    }
     var locked = false
     var pinned = true
     var remaining = false
@@ -145,7 +175,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         accent = prefs.string(forKey: "accent") ?? accent
         if prefs.object(forKey: "opacity") != nil { opacity = min(1, max(0.3, prefs.double(forKey: "opacity"))) }
         if prefs.object(forKey: "fontScale") != nil { fontScale = min(1.5, max(0.7, prefs.double(forKey: "fontScale"))) }
-        if prefs.object(forKey: "interval") != nil { interval = max(2, prefs.double(forKey: "interval")) }
+        if !prefs.bool(forKey: "oneSecondUpgrade") { prefs.set(1.0, forKey: "interval"); prefs.set(true, forKey: "oneSecondUpgrade") }
+        if prefs.object(forKey: "interval") != nil { interval = max(1, prefs.double(forKey: "interval")) }
+        showFace = prefs.object(forKey: "showFace") == nil || prefs.bool(forKey: "showFace")
+        dropAlerts = prefs.object(forKey: "dropAlerts") == nil || prefs.bool(forKey: "dropAlerts")
+        animateFace = prefs.object(forKey: "animateFace") == nil || prefs.bool(forKey: "animateFace")
+        alertSound = prefs.bool(forKey: "alertSound")
+        dropThreshold = prefs.object(forKey: "dropThreshold") == nil ? 5 : max(1, min(20, prefs.double(forKey: "dropThreshold")))
         locked = prefs.bool(forKey: "locked")
         pinned = prefs.object(forKey: "pinned") == nil || prefs.bool(forKey: "pinned")
         remaining = prefs.bool(forKey: "remaining")
@@ -157,6 +193,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         prefs.set(opacity, forKey: "opacity"); prefs.set(fontScale, forKey: "fontScale"); prefs.set(interval, forKey: "interval")
         prefs.set(locked, forKey: "locked"); prefs.set(pinned, forKey: "pinned"); prefs.set(remaining, forKey: "remaining")
         prefs.set(budget.used, forKey: "used"); prefs.set(budget.limit, forKey: "limit")
+        prefs.set(showFace, forKey: "showFace"); prefs.set(dropAlerts, forKey: "dropAlerts")
+        prefs.set(animateFace, forKey: "animateFace"); prefs.set(alertSound, forKey: "alertSound"); prefs.set(dropThreshold, forKey: "dropThreshold")
         updatePresentation()
     }
     func saveFrame() { prefs.set(NSStringFromRect(panel.frame), forKey: "frame") }
@@ -193,8 +231,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func woke() { refresh() }
     func restartTimer() {
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in self?.refresh() }
-        timer?.tolerance = interval * 0.2
+        timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in self?.refresh() }
+        timer?.tolerance = min(0.05, interval * 0.05)
+        RunLoop.main.add(timer!, forMode: .common)
         refresh()
     }
     func refresh() {
@@ -214,13 +253,59 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     func updatePresentation() {
         guard view != nil else { return }
+        detector.threshold = dropThreshold
+        if let drop = detector.observe(used: usedPercent, key: dropKey), dropAlerts { triggerDrop(drop) }
         view.needsDisplay = true
         let value = percent.map { String(format: "%.0f%%", $0) } ?? "Unavailable"
-        let text = "Codex · \(metricTitle) · \(value) \(remaining ? "remaining" : "used")\n\(detailText)\nRight-click for settings · Drag to move · Drag bottom-right corner to resize"
+        let recent = Date() < dropUntil ? (previewAlert ? "DEMO · " : "") + String(format: "⚠ %.0f percentage points of budget spent in ≤60s\n", lastDrop) : ""
+        let text = "\(recent)Codex · \(metricTitle) · \(value) \(remaining ? "remaining" : "used")\n\(mood.label)\n\(detailText)\nTip: \(tips.first!.title)\nRight-click → Live token-saving coach for suggestions"
         view.toolTip = text
         view.setAccessibilityLabel("Codex \(metricTitle)")
-        view.setAccessibilityValue(value + (remaining ? " remaining" : " used"))
+        view.setAccessibilityValue(recent + value + (remaining ? " remaining. " : " used. ") + mood.label)
         status.button?.toolTip = text
+        status.button?.image = NSImage(systemSymbolName: Date() < dropUntil ? "exclamationmark.triangle.fill" : "chart.bar.fill", accessibilityDescription: "Token Meter")
+        status.button?.contentTintColor = Date() < dropUntil ? .systemOrange : nil
+        updateCoach()
+    }
+    func triggerDrop(_ amount: Double, preview: Bool = false) {
+        previewAlert = preview
+        lastDrop = amount; alertUntil = Date().addingTimeInterval(8); dropUntil = Date().addingTimeInterval(60)
+        if alertSound { NSSound.beep() }
+        animationTimer?.invalidate()
+        if motionAllowed {
+            animationTimer = Timer(timeInterval: 1.0 / 20, repeats: true) { [weak self] timer in
+                guard let self else { timer.invalidate(); return }
+                self.view.needsDisplay = true
+                if !self.alarm { timer.invalidate(); self.animationTimer = nil }
+            }
+            RunLoop.main.add(animationTimer!, forMode: .common)
+        }
+    }
+    func resetAlertBaseline() {
+        detector = UsageDropDetector(threshold: dropThreshold)
+        alertUntil = .distantPast; dropUntil = .distantPast
+        animationTimer?.invalidate(); animationTimer = nil
+    }
+    func openCoach() {
+        if coachPanel == nil {
+            let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 460, height: 420), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+            p.title = "Token-saving coach · local & live"; p.minSize = NSSize(width: 360, height: 250); p.isReleasedWhenClosed = false
+            let scroll = NSScrollView(frame: p.contentView!.bounds); scroll.autoresizingMask = [.width, .height]; scroll.hasVerticalScroller = true
+            let text = NSTextView(frame: scroll.bounds); text.isEditable = false; text.isSelectable = true
+            text.autoresizingMask = [.width]; text.isVerticallyResizable = true; text.isHorizontallyResizable = false
+            text.textContainer?.widthTracksTextView = true; text.textContainerInset = NSSize(width: 18, height: 18)
+            text.font = .systemFont(ofSize: 13); text.textColor = .labelColor; text.backgroundColor = .windowBackgroundColor
+            scroll.documentView = text; p.contentView?.addSubview(scroll); p.center()
+            coachPanel = p; coachText = text
+        }
+        updateCoach(); NSApp.activate(ignoringOtherApps: true); coachPanel?.makeKeyAndOrderFront(nil)
+    }
+    func updateCoach() {
+        guard let coachText else { return }
+        let profile = snapshot.prompt
+        let summary = profile.map { "Latest prompt: \($0.characters) characters · ~\($0.estimatedTokens) estimated tokens\nPrompt report: \($0.timestamp.formatted(date: .omitted, time: .standard))" } ?? "Waiting for a local Codex prompt."
+        let text = "SPEND LESS, KEEP THE INTENT\n\n\(summary)\n\n" + tips.enumerated().map { "\($0.offset + 1). \($0.element.title)\n\($0.element.action)" }.joined(separator: "\n\n") + "\n\nLOCAL ONLY · Checked every \(Int(interval))s. Rule-based suggestions, not a model review; no extra tokens spent. Character-based token estimates are approximate. Reported input/output refers to the last turn in this prompt's conversation and may precede the prompt. No prompt text is stored or uploaded."
+        if text != lastCoachText { coachText.string = text; lastCoachText = text }
     }
     var detailText: String {
         if metric == "manual" { return "\(Quantity.format(budget.used)) / \(Quantity.format(budget.limit)) tokens" }
@@ -239,12 +324,20 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let path = NSBezierPath(roundedRect: inset, xRadius: min(12, rect.height / 2), yRadius: min(12, rect.height / 2))
         (dark ? NSColor(srgbRed: 0.04, green: 0.04, blue: 0.10, alpha: opacity) : NSColor(white: 0.98, alpha: opacity)).setFill()
         path.fill()
-        ink.withAlphaComponent(dark ? 0.13 : 0.16).setStroke(); path.lineWidth = 1; path.stroke()
+        if alarm {
+            let alpha = motionAllowed ? 0.6 + 0.4 * abs(sin(Date.timeIntervalSinceReferenceDate * 5)) : 1
+            NSColor.systemOrange.withAlphaComponent(alpha).setStroke(); path.lineWidth = 2.5
+        } else { ink.withAlphaComponent(dark ? 0.13 : 0.16).setStroke(); path.lineWidth = 1 }
+        path.stroke()
         let value = percent.map { String(format: "%.0f%%", $0) } ?? "—"
         let tiny = mode == "percent" || rect.height < 48 || rect.width < 135
         if tiny {
-            let size: CGFloat = min(rect.height * 0.56, rect.width / 3.6) * CGFloat(fontScale)
-            text(value, NSRect(x: 3, y: (rect.height - size * 1.25) / 2, width: rect.width - 6, height: size * 1.4), size: size, weight: .semibold, color: percent == nil ? ink.withAlphaComponent(0.5) : valueColor, align: .center, mono: true)
+            let faceSize = showFace ? min(rect.height - 8, rect.width * 0.33) : 0
+            let x: CGFloat = showFace ? faceSize + 7 : 3
+            let available = rect.width - x - 3
+            let size: CGFloat = min(rect.height * 0.56, available / 2.8) * min(CGFloat(fontScale), 1.1)
+            if showFace { FacePainter.draw(mood, in: NSRect(x: 4, y: (rect.height - faceSize) / 2, width: faceSize, height: faceSize), alarm: alarm, animate: motionAllowed) }
+            text(value, NSRect(x: x, y: (rect.height - size * 1.25) / 2, width: available, height: size * 1.4), size: size, weight: .semibold, color: percent == nil ? ink.withAlphaComponent(0.5) : valueColor, align: .center, mono: true)
             if mode != "percent" { bar(NSRect(x: 10, y: 4, width: rect.width - 20, height: 2)) }
         } else {
             let pad: CGFloat = 13
@@ -253,10 +346,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let headerY = h - 24
             tint.setFill(); NSBezierPath(ovalIn: NSRect(x: pad, y: headerY + 4, width: 5, height: 5)).fill()
             text("CODEX", NSRect(x: pad + 11, y: headerY, width: 64, height: 15), size: 9 * fontScale, weight: .bold, color: ink.withAlphaComponent(0.60))
-            text(metricTitle.uppercased(), NSRect(x: 82, y: headerY, width: rect.width - 95, height: 15), size: 9 * fontScale, weight: .medium, color: ink.withAlphaComponent(0.44), align: .right)
+            text(alarm ? (previewAlert ? "DEMO ALERT" : String(format: "FAST −%.0fpp", lastDrop)) : metricTitle.uppercased(), NSRect(x: 82, y: headerY, width: rect.width - 95, height: 15), size: 9 * fontScale, weight: .medium, color: alarm ? .systemOrange : ink.withAlphaComponent(0.44), align: .right)
             let valueY = h - 51
             text(value, NSRect(x: pad - 1, y: valueY, width: rect.width * 0.57, height: 31), size: 25 * fontScale, weight: .semibold, color: valueColor, mono: true)
-            text(remaining ? "remaining" : "used", NSRect(x: rect.width * 0.55, y: valueY + 4, width: rect.width * 0.45 - pad, height: 18), size: 10 * fontScale, color: ink.withAlphaComponent(0.5), align: .right)
+            let faceWidth: CGFloat = showFace ? 40 : 0
+            text(remaining ? "left" : "used", NSRect(x: rect.width * 0.48, y: valueY + 4, width: rect.width * 0.52 - pad - faceWidth, height: 18), size: 10 * fontScale, color: ink.withAlphaComponent(0.5), align: .right)
+            if showFace { FacePainter.draw(mood, in: NSRect(x: rect.width - 44, y: valueY + 1, width: 30, height: 30), alarm: alarm, animate: motionAllowed) }
             bar(NSRect(x: pad, y: h - 59, width: rect.width - 2 * pad, height: 3))
             if detailed {
                 text(detailText, NSRect(x: pad, y: h - 81, width: rect.width - 2 * pad, height: 16), size: 10 * fontScale, color: ink.withAlphaComponent(0.6))
@@ -264,7 +359,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 text("Session tokens", NSRect(x: pad, y: h - 105, width: rect.width - 2 * pad, height: 16), size: 10 * fontScale, color: ink.withAlphaComponent(0.45))
                 text(total, NSRect(x: pad, y: h - 105, width: rect.width - 2 * pad, height: 16), size: 10 * fontScale, weight: .medium, color: ink.withAlphaComponent(0.8), align: .right, mono: true)
                 let stamp = snapshot.session?.timestamp.formatted(date: .omitted, time: .shortened) ?? "Waiting"
-                text("LOCAL  ·  \(stamp)", NSRect(x: pad, y: 12, width: rect.width - 2 * pad, height: 14), size: 8 * fontScale, weight: .medium, color: ink.withAlphaComponent(0.3))
+                text("TIP · \(tips.first?.title ?? stamp)", NSRect(x: pad, y: 12, width: rect.width - 2 * pad, height: 14), size: 8 * fontScale, weight: .medium, color: tint.withAlphaComponent(0.7))
             }
         }
         if !locked && rect.width >= 80 && rect.height >= 36 {
@@ -302,10 +397,15 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let amount = percent.map { String(format: "%.0f%%", $0) } ?? "Unavailable"
         menu.addItem(item("Codex · \(metricTitle) · \(amount) \(remaining ? "left" : "used")", enabled: false))
         menu.addItem(item(detailText, enabled: false))
+        menu.addItem(item(mood.label, enabled: false))
+        if Date() < dropUntil { menu.addItem(item((previewAlert ? "Demo: " : "") + String(format: "⚠ −%.0fpp remaining in ≤60 seconds", lastDrop), enabled: false)) }
         menu.addItem(.separator())
         menu.addItem(submenu("Measure", [("Account · automatic", "metric:auto", metric == "auto"), ("Short account window", "metric:short", metric == "short"), ("Weekly account window", "metric:weekly", metric == "weekly"), ("Active conversation context", "metric:context", metric == "context"), ("My token budget · manual", "metric:manual", metric == "manual")]))
         menu.addItem(submenu("Display", [("Percentage only", "mode:percent", mode == "percent"), ("Compact · progress bar", "mode:compact", mode == "compact"), ("Detailed · usage & reset", "mode:detailed", mode == "detailed")]))
         menu.addItem(item("Show remaining instead of used", "remaining", checked: remaining))
+        menu.addItem(item("Show expressive face", "face", checked: showFace))
+        menu.addItem(item("Animate face & alerts", "motion", checked: animateFace))
+        menu.addItem(submenu("Sudden-drop alerts", [("Enabled", "alerts", dropAlerts), ("Alert sound", "sound", alertSound), ("Sensitive · 3pp / minute", "threshold:3", dropThreshold == 3), ("Default · 5pp / minute", "threshold:5", dropThreshold == 5), ("Large drops · 10pp / minute", "threshold:10", dropThreshold == 10), ("Preview alert", "preview", false), ("Dismiss alert", "dismiss", false)]))
         menu.addItem(submenu("Size", [("Tiny · 48 × 24", "size:tiny", false), ("Small · 80 × 32", "size:small", false), ("Compact · 192 × 72", "size:compact", false), ("Detailed · 248 × 152", "size:detailed", false)]))
         menu.addItem(submenu("Appearance", [("Dark", "theme:dark", theme == "dark"), ("Light", "theme:light", theme == "light"), ("Follow system", "theme:system", theme == "system")]))
         menu.addItem(submenu("Accent", ["mint", "blue", "violet", "orange"].map { ($0.capitalized, "accent:\($0)", accent == $0) }))
@@ -315,15 +415,17 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         menu.addItem(item("Add tokens…", "add"))
         menu.addItem(item("Set manual usage & budget…", "budget"))
         menu.addItem(item("Usage details…", "details"))
+        menu.addItem(item("Live token-saving coach…", "coach"))
         menu.addItem(.separator())
         menu.addItem(item("Always on top", "pin", checked: pinned))
         menu.addItem(item("Lock position & size", "lock", checked: locked))
         menu.addItem(item("Click through · recover from menu bar", "click", checked: clickThrough))
         menu.addItem(item("Move to bottom right", "dock"))
         menu.addItem(item(panel.isVisible ? "Hide meter" : "Show meter", "visibility"))
-        menu.addItem(submenu("Refresh interval", [2.0, 5, 15, 30].map { ("\(Int($0)) seconds", "interval:\($0)", interval == $0) }))
+        menu.addItem(submenu("Refresh interval", [1.0, 2, 5, 15, 30].map { ("\(Int($0)) second\($0 == 1 ? "" : "s")", "interval:\($0)", interval == $0) }))
         menu.addItem(item("Refresh now", "refresh"))
         menu.addItem(item("Choose Codex sessions folder…", "source"))
+        menu.addItem(item("Launch at login", "startup", checked: StartupRegistration.enabled))
         menu.addItem(.separator())
         menu.addItem(item("How to use…", "help"))
         menu.addItem(item("Quit Token Meter", "quit"))
@@ -338,12 +440,23 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let value = parts.count > 1 ? parts[1] : ""
         switch parts[0] {
         case "mode": selectMode(value)
-        case "metric": metric = value
+        case "metric": metric = value; resetAlertBaseline()
         case "theme": theme = value
         case "accent": accent = value
         case "opacity": opacity = Double(value) ?? 0.92
         case "font": fontScale = Double(value) ?? 1
-        case "interval": interval = Double(value) ?? 5; restartTimer()
+        case "interval": interval = max(1, Double(value) ?? 1); restartTimer()
+        case "face": showFace.toggle()
+        case "motion": animateFace.toggle()
+        case "alerts": dropAlerts.toggle(); resetAlertBaseline()
+        case "sound": alertSound.toggle()
+        case "threshold": dropThreshold = Double(value) ?? 5; resetAlertBaseline()
+        case "preview": triggerDrop(dropThreshold, preview: true)
+        case "dismiss": resetAlertBaseline()
+        case "coach": openCoach()
+        case "startup":
+            do { try StartupRegistration.setEnabled(!StartupRegistration.enabled) }
+            catch { alert("Could not change launch at login", error.localizedDescription) }
         case "remaining": remaining.toggle()
         case "size":
             switch value {
@@ -396,7 +509,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         a.accessoryView = container; NSApp.activate(ignoringOtherApps: true)
         while a.runModal() == .alertFirstButtonReturn {
             let success = addOnly ? budget.add(used.stringValue) : budget.set(used: used.stringValue, limit: limit.stringValue)
-            if success { metric = "manual"; save(); return }
+            if success { if metric != "manual" || !addOnly { resetAlertBaseline() }; metric = "manual"; save(); return }
             a.informativeText = "Enter nonnegative token counts and a limit greater than zero. Maximum 9,000,000,000,000,000 tokens. Your previous values are unchanged."
         }
     }
@@ -406,7 +519,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         picker.message = "Choose Codex's sessions folder (usually ~/.codex/sessions)."
         picker.directoryURL = source; NSApp.activate(ignoringOtherApps: true)
         if picker.runModal() == .OK, let url = picker.url {
-            prefs.set(url.path, forKey: "source"); reader = UsageReader(root: url); snapshot = UsageSnapshot(); refresh()
+            prefs.set(url.path, forKey: "source"); reader = UsageReader(root: url); snapshot = UsageSnapshot(); resetAlertBaseline(); refresh()
         }
     }
     func showDetails() {
@@ -425,13 +538,17 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationWillTerminate(_ notification: Notification) { saveFrame(); save() }
 
     // Native smoke exercises actual menus, window levels, minimum dimensions, modes and persistence.
-    func runSmoke() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+    func runSmoke(attempt: Int = 0) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+            // Cold log discovery can exceed a second; wait for actual readiness, not a fixed sleep.
+            if self.reading && attempt < 50 { self.runSmoke(attempt: attempt + 1); return }
             var tests = 0
             func check(_ condition: Bool, _ name: String) {
                 guard condition else { print("FAIL: \(name)"); exit(1) }; tests += 1
             }
             check(self.panel.isVisible, "visible overlay")
+            check(self.interval == 1 && self.timer?.timeInterval == 1, "one-second refresh and migration")
+            check(self.showFace && self.dropAlerts, "face and alerts enabled by default")
             check(self.panel.level == .floating, "always on top")
             check(self.panel.collectionBehavior.contains(.canJoinAllSpaces), "all Spaces")
             check(self.makeMenu().items.count >= 25, "native settings menu")
@@ -454,6 +571,16 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
             check(self.budget.set(used: "250k", limit: "1m"), "manual entry accepted"); self.metric = "manual"
             check(self.percent == 25, "manual budget display")
             check(!self.budget.add("-1") && self.percent == 25, "invalid entry preserves state")
+            self.resetAlertBaseline(); self.budget = ManualBudget(used: 10, limit: 100); self.updatePresentation()
+            self.budget.used = 16; self.updatePresentation()
+            check(self.alarm && self.lastDrop == 6, "real manual drop drives face alert")
+            self.remaining = true; self.updatePresentation()
+            check(self.mood == .happy, "face follows used amount even in remaining mode")
+            self.remaining = false; self.menuAction(self.item("Dismiss", "dismiss")); check(!self.alarm, "dismiss alert")
+            self.menuAction(self.item("Preview", "preview")); check(self.alarm && self.previewAlert, "preview marked as demo")
+            self.menuAction(self.item("Dismiss", "dismiss"))
+            self.openCoach(); check(self.coachPanel?.isVisible == true && self.coachText?.string.contains("LOCAL ONLY") == true, "live local coach")
+            self.coachPanel?.orderOut(nil)
             self.budget = oldBudget; self.metric = "auto"; self.selectMode("compact"); self.dock()
             self.save(); check(self.prefs.string(forKey: "mode") == "compact", "settings persisted")
             self.mode = "percent"; self.load(); check(self.mode == "compact", "preferences reload")
@@ -462,12 +589,37 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let reps = self.view.bitmapImageRepForCachingDisplay(in: self.view.bounds)!
             self.view.cacheDisplay(in: self.view.bounds, to: reps)
             if let output = ProcessInfo.processInfo.environment["TOKEN_METER_SCREENSHOT"], let png = reps.representation(using: .png, properties: [:]) { try? png.write(to: URL(fileURLWithPath: output)) }
+            if let output = ProcessInfo.processInfo.environment["TOKEN_METER_SCREENSHOT"] {
+                self.selectMode("percent"); self.resize(NSSize(width: 48, height: 24))
+                let tiny = self.view.bitmapImageRepForCachingDisplay(in: self.view.bounds)!
+                self.view.cacheDisplay(in: self.view.bounds, to: tiny)
+                if let png = tiny.representation(using: .png, properties: [:]) { try? png.write(to: URL(fileURLWithPath: output + ".tiny.png")) }
+                self.selectMode("compact"); self.triggerDrop(6, preview: true)
+                let alarm = self.view.bitmapImageRepForCachingDisplay(in: self.view.bounds)!
+                self.view.cacheDisplay(in: self.view.bounds, to: alarm)
+                if let png = alarm.representation(using: .png, properties: [:]) { try? png.write(to: URL(fileURLWithPath: output + ".alarm.png")) }
+                self.resetAlertBaseline()
+                let moods: [TokenMood] = [.happy, .cool, .focused, .uneasy, .worried, .panic, .spent, .unknown, .panic]
+                let image = NSImage(size: NSSize(width: 390, height: 390)); image.lockFocus()
+                NSColor(srgbRed: 0.04, green: 0.04, blue: 0.1, alpha: 1).setFill(); NSRect(x: 0, y: 0, width: 390, height: 390).fill()
+                for (index, mood) in moods.enumerated() {
+                    let x = CGFloat(index % 3) * 130, y = CGFloat(2 - index / 3) * 130
+                    FacePainter.draw(mood, in: NSRect(x: x + 28, y: y + 35, width: 74, height: 74), alarm: index == 8, animate: false)
+                    self.text(index == 8 ? "SUDDEN DROP" : mood.rawValue.uppercased(), NSRect(x: x, y: y + 10, width: 130, height: 18), size: 10, color: .white, align: .center)
+                }
+                image.unlockFocus()
+                if let data = image.tiffRepresentation, let rep = NSBitmapImageRep(data: data), let png = rep.representation(using: .png, properties: [:]) { try? png.write(to: URL(fileURLWithPath: output + ".faces.png")) }
+            }
             print("PASS: \(tests) native window, menu, live usage and manual scenario checks")
             NSApp.terminate(nil)
         }
     }
 }
 
+if CommandLine.arguments.contains("--enable-startup") {
+    do { try StartupRegistration.setEnabled(true); print("Launch at login enabled"); exit(0) }
+    catch { fputs("\(error.localizedDescription)\n", stderr); exit(1) }
+}
 if CommandLine.arguments.contains("--probe") {
     let root = URL(fileURLWithPath: ProcessInfo.processInfo.environment["CODEX_HOME"] ?? NSHomeDirectory() + "/.codex").appendingPathComponent("sessions")
     let value = UsageReader(root: root).read()

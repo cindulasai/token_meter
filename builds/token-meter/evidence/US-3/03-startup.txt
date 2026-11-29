@@ -1,0 +1,4 @@
+COMMAND: installed TokenMeter --enable-startup; plutil; launchctl bootstrap/print
+Launch at login enabled
+/Users/bot/Library/LaunchAgents/com.cindulasai.TokenMeter.login.plist: OK
+EXIT_CODE: 0

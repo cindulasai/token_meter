@@ -1,0 +1,4 @@
+COMMAND: bash builds/token-meter/app/test.sh --live
+PASS: 65 usage, budget and file-reader checks
+PASS: live local Codex usage and quota discovered (values omitted for privacy)
+EXIT_CODE: 0
