@@ -1,0 +1,29 @@
+COMMAND: bash app/build.sh
+Sources/main.swift:242:69: error: ambiguous use of operator '/'
+240 |         if tiny {
+241 |             let size = min(rect.height * 0.56, rect.width / 3.6) * fontScale
+242 |             text(value, NSRect(x: 3, y: (rect.height - size * 1.25) / 2, width: rect.width - 6, height: size * 1.4), size: size, weight: .semibold, color: percent == nil ? ink.withAlphaComponent(0.5) : valueColor, align: .center, mono: true)
+    |                                                                     `- error: ambiguous use of operator '/'
+243 |             if mode != "percent" { bar(NSRect(x: 10, y: 4, width: rect.width - 20, height: 2)) }
+244 |         } else {
+
+Swift.Double./:2:20: note: found this candidate in module 'Swift'
+1 | struct Double {
+2 | public static func / (lhs: Double, rhs: Double) -> Double}
+  |                    `- note: found this candidate in module 'Swift'
+3 | 
+
+CoreFoundation.CGFloat./:2:20: note: found this candidate in module 'CoreFoundation'
+1 | struct CGFloat {
+2 | public static func / (lhs: CGFloat, rhs: CGFloat) -> CGFloat}
+  |                    `- note: found this candidate in module 'CoreFoundation'
+3 | 
+
+Sources/main.swift:436:25: warning: result of call to 'set(used:limit:)' is unused [#no-usage]
+434 |             self.selectMode("detailed"); check(self.panel.frame.height == 152, "detailed mode")
+435 |             let oldBudget = self.budget
+436 |             self.budget.set(used: "250k", limit: "1m"); self.metric = "manual"
+    |                         `- warning: result of call to 'set(used:limit:)' is unused [#no-usage]
+437 |             check(self.percent == 25, "manual budget display")
+438 |             check(!self.budget.add("-1") && self.percent == 25, "invalid entry preserves state")
+EXIT_CODE: 1

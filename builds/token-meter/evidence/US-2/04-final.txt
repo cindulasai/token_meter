@@ -1,0 +1,7 @@
+COMMAND: bash app/test.sh --live; bash app/build.sh; native --smoke
+PASS: 34 usage, budget and file-reader checks
+PASS: live local Codex usage and quota discovered (values omitted for privacy)
+dist/Token Meter.app: replacing existing signature
+Built: /Users/bot/token_meter/builds/token-meter/app/dist/Token Meter.app
+PASS: 13 native window, menu, live usage and manual scenario checks
+EXIT_CODE: 0
