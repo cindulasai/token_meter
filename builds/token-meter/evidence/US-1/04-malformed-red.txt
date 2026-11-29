@@ -1,0 +1,4 @@
+COMMAND: bash app/test.sh
+main/main.swift:5: Fatal error: FAIL: boolean total rejected
+app/test.sh: line 6: 11649 Trace/BPT trap: 5       .build/usage-tests "$@"
+EXIT_CODE: 133

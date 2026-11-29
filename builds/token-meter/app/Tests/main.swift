@@ -19,6 +19,12 @@ check(UsageSample.parse(#"{"type":"event_msg","payload":{"type":"other"}}"#) == 
 let missing = UsageSample.parse(#"{"timestamp":"2026-11-29T20:58:37Z","type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":null}}"#)!
 check(missing.contextPercent == nil && missing.quotas.isEmpty, "missing data never fabricated")
 check(UsageSample.parse(event.replacingOccurrences(of: "\"codex\"", with: "\"other\""))!.quotas.isEmpty, "other provider quotas excluded")
+check(UsageSample.parse(event.replacingOccurrences(of: "\"total_tokens\":1100", with: "\"total_tokens\":true"))!.total == nil, "boolean total rejected")
+check(UsageSample.parse(event.replacingOccurrences(of: "\"total_tokens\":250", with: "\"total_tokens\":true"))!.contextPercent == nil, "boolean context rejected")
+check(UsageSample.parse(event.replacingOccurrences(of: "\"total_tokens\":250", with: "\"total_tokens\":-5"))!.contextPercent == nil, "negative context rejected")
+check(UsageSample.parse(event.replacingOccurrences(of: "\"used_percent\":94", with: "\"used_percent\":true"))!.quotas.count == 1, "boolean quota rejected")
+check(UsageSample.parse(event.replacingOccurrences(of: "\"used_percent\":94", with: "\"used_percent\":-5"))!.quotas.count == 1, "negative quota rejected")
+check(UsageSample.parse(event.replacingOccurrences(of: "\"resets_at\":2000000000", with: "\"resets_at\":\"expired\""))!.quotas.isEmpty, "malformed reset rejected")
 check(Quantity.parse("1.5m") == 1500000, "compact token units")
 check(Quantity.parse("1,000") == 1000, "grouped token input")
 for bad in ["-1", "nan", "inf", "", "abc", "1e30"] { check(Quantity.parse(bad) == nil, "reject \(bad)") }

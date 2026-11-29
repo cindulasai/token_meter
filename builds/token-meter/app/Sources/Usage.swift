@@ -1,4 +1,15 @@
 import Foundation
+import CoreFoundation
+
+private func number(_ value: Any?) -> Double? {
+    guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+          n.doubleValue.isFinite, n.doubleValue >= 0 else { return nil }
+    return n.doubleValue
+}
+private func integer(_ value: Any?) -> Int? {
+    guard let n = number(value), n < Double(Int.max), n.rounded() == n else { return nil }
+    return Int(n)
+}
 
 struct Quota {
     let used: Double
@@ -7,7 +18,7 @@ struct Quota {
     let recorded: Date
     var title: String { minutes >= 10080 ? "Weekly" : minutes == 300 ? "5-hour" : "\(minutes / 60)h" }
     func percent(at now: Date = Date()) -> Double? {
-        guard used.isFinite, resets.map({ $0 > now }) ?? (now.timeIntervalSince(recorded) < 3600) else { return nil }
+        guard used.isFinite, used >= 0, resets.map({ $0 > now }) ?? (now.timeIntervalSince(recorded) < 3600) else { return nil }
         return min(100, max(0, used))
     }
 }
@@ -19,7 +30,7 @@ struct UsageSample {
     let contextWindow: Int?
     let quotas: [Quota]
     var contextPercent: Double? {
-        guard let last, let window = contextWindow, window > 0 else { return nil }
+        guard let last, last >= 0, let window = contextWindow, window > 0 else { return nil }
         return min(100, max(0, Double(last) / Double(window) * 100))
     }
     static func parse(_ line: String) -> UsageSample? {
@@ -36,15 +47,16 @@ struct UsageSample {
         if let rate = payload["rate_limits"] as? [String: Any],
            rate["limit_id"] == nil || rate["limit_id"] as? String == "codex" {
             for key in ["primary", "secondary"] {
-                guard let q = rate[key] as? [String: Any], let used = q["used_percent"] as? Double,
-                      used.isFinite, let minutes = q["window_minutes"] as? Int, minutes > 0 else { continue }
-                let resets = (q["resets_at"] as? Double).map { Date(timeIntervalSince1970: $0) }
+                guard let q = rate[key] as? [String: Any], let used = number(q["used_percent"]),
+                      let minutes = integer(q["window_minutes"]), minutes > 0 else { continue }
+                if let raw = q["resets_at"], !(raw is NSNull), number(raw) == nil { continue }
+                let resets = number(q["resets_at"]).map { Date(timeIntervalSince1970: $0) }
                 quotas.append(Quota(used: used, minutes: minutes, resets: resets, recorded: time))
             }
         }
-        return UsageSample(timestamp: time, total: total?["total_tokens"] as? Int,
-                           last: last?["total_tokens"] as? Int,
-                           contextWindow: info?["model_context_window"] as? Int, quotas: quotas)
+        return UsageSample(timestamp: time, total: integer(total?["total_tokens"]),
+                           last: integer(last?["total_tokens"]),
+                           contextWindow: integer(info?["model_context_window"]), quotas: quotas)
     }
     private static let fractional: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]; return f
