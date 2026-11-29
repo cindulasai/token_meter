@@ -8,6 +8,6 @@ User authorized showing Codex and Claude together, a distinct Claude face, reali
 - [x] Verify live Codex and Claude data, two-provider native scenarios and missing-data behavior.
 - [x] Generate four clear production-renderer examples using labeled synthetic data; visually inspect and rewrite onboarding around why/what/how and useful prompt contracts.
 - [x] Install/relaunch the updated signed bundle and retain startup registration.
-- [ ] Commit and push reviewed source, images, documentation and verification evidence to the existing public repository.
+- [x] Commit source, images, documentation and verification evidence for the existing public repository; clean archived source passes the documented tests and build. Final push completes delivery.
 
 Accuracy boundary: desktop/web and Code may share a subscription allowance as documented by Anthropic; this integration receives that allowance through Claude Code. Desktop/browser prompt bodies are not collected. Missing rate windows remain unavailable; source refresh is not a guarantee of new upstream account data.

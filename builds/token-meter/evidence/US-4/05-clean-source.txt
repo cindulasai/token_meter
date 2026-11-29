@@ -1,0 +1,6 @@
+COMMAND: git archive HEAD to a clean temporary directory; documented test.sh and build.sh
+PASS: 78 usage, budget and file-reader checks
+PASS: 16 Claude bridge privacy, preservation and installation checks
+dist/Token Meter.app: replacing existing signature
+Built: /tmp/token-meter-v12.P0emze/builds/token-meter/app/dist/Token Meter.app
+EXIT_CODE: 0

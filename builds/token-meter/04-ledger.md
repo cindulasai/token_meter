@@ -18,6 +18,7 @@ US-3: one-second default/migration and discovery, incremental reads with partial
 Local coach derives prompt measurements and last-turn context/output/cache tips without model calls or persistent prompt text. Installed v1.1.0, enabled user-requested LaunchAgent, validated plist, observed startup job and running app. Native smoke now waits for reader readiness instead of assuming a two-second cold load.
 US-4 added separate Claude controller/preferences/reader and coral starburst mascot; official status-line bridge preserves existing commands and settings. Live Code reports supplied context and account quotas. No credentials or real prompt/usage records committed.
 Four documentation images use production rendering and labeled synthetic values. Rewrote README around purpose, setup, views, alert meaning, actionable prompt examples and source/privacy limits. Installed 1.2.0; login registration retains both widgets. Work was performed locally on the Mac mini without another model-driven review.
+Clean archived source passed 78 logic and 16 bridge checks and built successfully outside the workspace. CoreGraphics confirmed two visible installed floating overlays; installed live probes confirmed both providers’ account data and valid signing/startup configuration.
 
 ## Impediments
 No blocking impediments. Human judgment remains for feel/intuitiveness, physical dragging/right-clicks, and every macOS fullscreen application.
