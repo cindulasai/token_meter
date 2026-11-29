@@ -1,0 +1,3 @@
+COMMAND: bash app/test.sh
+PASS: 28 usage, budget and file-reader checks
+EXIT_CODE: 0
