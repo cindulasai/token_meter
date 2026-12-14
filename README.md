@@ -1,19 +1,21 @@
 # Token Meter
 
-**Codex and Claude usage, with a little personality.** Two tiny native macOS widgets keep reported usage visible while you work. Each has its own face, settings, alerts, manual budget, and local token-saving coach.
+> **Upgrade to 2.0.** Earlier versions selected account quotas from session logs and cached status-line snapshots. That could mix old observations and make replayed data look fresh. Version 2 replaces that account-quota path with authenticated provider reads.
+
+**Codex and Claude usage, with a little personality.** Two tiny native macOS widgets keep reported usage visible while you work. Both show five-hour and weekly limits together, with a signed-in account label, source-check age, independent alerts, manual budgets, and a local prompt coach.
 
 ![Codex and Claude widgets with distinct faces. All illustrated percentages are demo values.](assets/overview.png)
 
 ## Why use it?
 
 - **Notice usage before it surprises you.** Keep account quota or conversation context in view instead of digging through another window.
-- **Read the mood at a glance.** Codex has a round mint companion; Claude has an original coral starburst companion. Both grow more concerned as the selected usage increases.
+- **Read the mood at a glance.** Codex has a round mint companion; Claude has an original coral starburst companion. Both grow more concerned as either verified account limit increases. Partial or failed data does not get a calm summary face.
 - **Catch rapid spending.** A shocked face and bright border draw attention to a sudden drop in remaining budget.
 - **Improve the next request.** Local suggestions help you avoid long pasted dumps, repeated instructions, and unnecessary output. Generating advice spends no model tokens.
 
 ## Start in a minute
 
-Requires **macOS 14+**, Xcode Command Line Tools with Swift, and Python 3 for the Claude connector and its tests. Builds for your Mac’s CPU architecture. No npm packages, Rust toolchain, web runtime, or API keys are required.
+Requires **macOS 14+**, Xcode Command Line Tools with Swift, and Python 3 for the Claude connector and its tests. Builds for your Mac’s CPU architecture. The account readers require Python 3 and existing provider sign-ins: Codex CLI signed in with ChatGPT, and a Claude Code subscription sign-in stored in the macOS Keychain. No model API key, npm package, Rust toolchain, or web runtime is needed.
 
 ```sh
 git clone https://github.com/cindulasai/token_meter.git
@@ -21,9 +23,11 @@ cd token_meter
 bash launch.sh
 ```
 
-Both meters open near the bottom-right corner. Drag them independently. The built app is at `builds/token-meter/app/dist/Token Meter.app`; copy it into Applications if you want a permanent location.
+The launcher builds, stops the older running copy, installs to `~/Applications/Token Meter.app`, verifies its signature, and starts that exact bundle. Both meters open near the bottom-right corner. Drag them independently. Run `git pull` and `bash launch.sh` to update; merely rebuilding a second copy is not enough.
 
-**Connect Claude Code once:** right-click the Claude meter → **Connect Claude Code usage feed…**. This adds a local status-line bridge, keeps existing status-line output, and backs up its previous configuration. Claude Code reloads settings automatically. Context and eligible account limits arrive after a Claude Code response; absent data stays unavailable. [Claude’s official status-line documentation](https://code.claude.com/docs/en/statusline) explains which accounts and fields are supported.
+**Sign in once:** use `codex login` for Codex and `claude auth login` for Claude Code if you have not already signed in. Quota checks use those existing accounts; no model inference requests are made. Confirm the account label/fingerprint in each meter. If desktop and CLI use different accounts, this meter represents the CLI sign-in, not an assumed shared account.
+
+**Optional Claude context/coach feed:** right-click the Claude meter → **Connect Claude Code usage feed…** to retain context metadata alongside the local prompt coach. That bridge preserves the previous status line, but it is **not an authority for account quota**. Refreshing its cached JSON does not refresh account usage. [Claude’s status-line documentation](https://code.claude.com/docs/en/statusline) describes the session-data feed.
 
 **Start automatically:** from the installed app, right-click → **Launch at login**. Enable this after copying the app to its final location. It starts both widgets after you sign in, and remains easy to switch off. On the author’s Mac mini this is already enabled.
 
@@ -33,13 +37,13 @@ Both meters open near the bottom-right corner. Drag them independently. The buil
 
 | View | Best when you want… |
 |---|---|
-| Percentage badge | The smallest useful glance; freely resizes down to **48 × 24 points**. |
-| Compact | Usage, provider identity, expression, and a progress bar. |
-| Detailed | Reset information, clearly named token counts, and the current leading tip. |
+| Percentage badge | Both quota rows and source health; minimum **144 × 88 points**. Context/manual views can still shrink to 48 × 24. |
+| Compact | Five-hour + weekly values, reset countdowns, account identity and health, with separate bars. |
+| Detailed | Both exact reset times and the authenticated source, alongside the two quota rows. |
 
 Choose **used** or **remaining**. The face always follows the amount **used**, so “10% remaining” gets a worried face rather than a happy one. Missing reports get a waiting face, not a fabricated zero.
 
-Right-click either widget for measurement, size, theme, accent, transparency, font size, refresh interval, position lock, click-through, manual input, coach, and login startup. Preferences and manual budgets are independent between providers.
+Right-click either widget for measurement, size, theme, accent, transparency, font size, local context-scan interval, position lock, click-through, manual input, coach, and login startup. Preferences and manual budgets are independent between providers.
 
 | Gesture | Action |
 |---|---|
@@ -56,7 +60,7 @@ Right-click either widget for measurement, size, theme, accent, transparency, fo
 
 By default, spending **5 percentage points of the selected budget within 60 seconds** triggers eight seconds of face shaking and a pulsing orange border. A menu-bar warning stays for a minute. Choose 3/5/10-point sensitivity, optional sound, preview, or dismissal from right-click. Reduce Motion uses a static highlight.
 
-A quota reset, missing report, conversation change, source switch, or manual budget edit starts a new baseline. Unchanged readings and a cooldown prevent repeated alarms. A falling *used* percentage is a reset/recovery, not a spending alarm. These alerts describe reported usage; they are not token-billing or dollar-cost estimates.
+The five-hour and weekly windows have independent alert detectors. A quota reset, missing report, account/workspace change, conversation change, source switch, or manual budget edit starts a new baseline. Unchanged readings and a cooldown prevent repeated alarms. A falling *used* percentage is a reset/recovery, not a spending alarm. These alerts describe reported usage; they are not token-billing or dollar-cost estimates.
 
 ## Make the next prompt more efficient
 
@@ -75,26 +79,40 @@ Try these compact contracts:
 
 The coach uses transparent local rules, **not semantic model review**. Character-based token estimates are approximate, especially for code and non-English text. Cached input has different accounting; the coach does not promise exact savings or infer subscription quota from token counts.
 
+## Know when the data is trustworthy
+
+![Fresh, failed and stale source states. All values are illustrative.](assets/reliability.png)
+
+| State | Meaning |
+|---|---|
+| **VERIFIED · Ns ago** | A successful authenticated account read supplied both windows. The age is the real acquisition time, not a file-write/repaint time. |
+| **PARTIAL** | The provider supplied only part of the requested information. A missing window is **NOT SUPPLIED**, never a guessed zero. |
+| **STALE** | No sufficiently recent provider check. Live numbers are hidden after 15 seconds for Codex or 30 seconds for Claude. |
+| **RATE LIMITED** | The provider rejected a quota check. The app honors its retry delay and increases its cadence; it does not silently serve cached numbers as live. |
+| **OFFLINE / SIGN IN / CHECK FAILED** | A fresh value cannot be verified. See Usage details for the reason and next check. |
+| **RESET · WAIT** | A reported window expired. The app waits for the provider; it does not assume the reset means zero usage. |
+
+The interface updates **every second**. Healthy authenticated account reads normally run every **5 seconds for Codex** and **15 seconds for Claude**. Server throttling increases these intervals. Polling the screen faster cannot make upstream accounting instant. Values are point-in-time provider reports: use the state and acquisition age, not the face alone, for decisions. There is no honest guarantee of universally “100% accurate instantaneous” accounting across upstream delays or outages.
+
 ## Where the numbers come from
 
-| Source | What the meter uses | What it does not assume |
+| Source | Account-quota authority | Context and coaching |
 |---|---|---|
-| **Codex** | Local `~/.codex/sessions` token events: reported quota windows, latest context report, and cumulative session tokens. | No quota or reset is inferred from raw token totals. |
-| **Claude Code** | Local `~/.claude/projects` main-conversation token records; the official status-line feed provides context size/percentage and account windows when available. | Raw transcripts do not establish context size or subscription quota. Last-turn counts are labeled separately from cumulative totals. |
-| **Claude desktop / claude.ai** | For the same subscription account, these surfaces share usage limits with Claude Code. The connected Code feed supplies the reported account window. | Desktop/browser prompts are not collected or coached; account reporting refreshes when Claude Code supplies an update. |
-| **Your budget** | A manually entered token total and limit for each provider; supports `250k` / `1.5m`. | A personal budget is not an official account allowance. |
+| **Codex** | `account/rateLimits/read` from the authenticated local Codex app-server. Account IDs are checked against selected login metadata; managed/keychain configurations use an additional identified read. | Local Codex token/session events, labeled separately from account quota. |
+| **Claude** | Authenticated `https://api.anthropic.com/api/oauth/usage`, bound to its account/profile and organization. The existing CLI owns credential refresh; this app never rotates the shared token. | Main Claude Code transcripts; optional status-line context feed. Subagents are excluded from the main-conversation view. |
+| **Desktop / web activity** | Shared subscription allowance is reflected only when it belongs to the same account as the connected CLI sign-in. No browser scraping or desktop-prompt collection. | Desktop/web prompt bodies are not collected or coached. |
+| **Your manual budget** | A personal used-token total / chosen limit; explicitly separate from official allowances. | Supports entries such as `250k` and `1.5m`. |
 
-Local files and new sessions are checked **every second** using incremental reads. Providers write their own reports on their own schedules; polling does not create fresh upstream usage. Account values expire at the reported reset. Hover or open **Usage details** for timestamps and source information. API-key Claude accounts may not supply subscription-limit windows; context and manual views remain available when their data exists.
+Codex’s [app-server protocol](https://developers.openai.com/codex/app-server) documents authenticated account-limit reads. Anthropic documents [shared usage limits](https://support.claude.com/en/articles/11647753-how-do-usage-and-length-limits-work). Claude’s OAuth usage endpoint is not a stable public API contract; failures or schema changes are surfaced instead of being guessed around.
 
-For Claude, fresh input, cache creation, and cache reads are combined once; context uses the provider-reported percentage where present. Claude subagent transcripts are excluded from the main-conversation view. Account quota may cover more activity than the currently displayed conversation.
+Provider percentages are preserved in native state, including reported overage above 100%. Bars are clipped visually. Display text uses at most two decimal places; it does not imply more precision than the provider reports. Hover or open **Usage details** for the account, source, actual check time, reset dates, errors and next retry.
 
-Anthropic documents the [shared usage limits across Claude products](https://support.claude.com/en/articles/11647753-how-do-usage-and-length-limits-work). Use the same subscription account in Claude Code to observe that shared allowance. This does not provide a separate breakdown of desktop versus Code consumption, and an idle Code session may not receive fresh account information after desktop activity.
 
 ## Privacy and control
 
-- All analysis runs locally. No telemetry, model requests, or credential reads.
+- No telemetry or model inference calls. Provider usage requests do go over the network to the provider using existing local sign-ins. Claude credentials are read through macOS Keychain into process memory and sent only to the fixed Anthropic HTTPS origin; cross-origin redirects are refused. Codex authentication is handled by its CLI; selected-account metadata is checked locally.
 - The coach discards prompt text after measuring it; it writes no prompt history.
-- The Claude bridge stores only allowlisted usage metadata and session identity in private local files under `~/.claude/token-meter/status`.
+- The optional Claude context bridge stores allowlisted session metadata privately under `~/.claude/token-meter/status`. Replay writes preserve the content-observation timestamp and explicitly mark quota data unverified; account meters never use that cache as authoritative.
 - Existing Claude settings and status-line output are preserved. To disconnect and restore the original status line:
 
 ```sh
@@ -110,7 +128,7 @@ bash builds/token-meter/app/test.sh
 bash builds/token-meter/app/build.sh
 ```
 
-Optional live checks require existing local records:
+Optional local transcript checks require existing records (these do not verify account quotas):
 
 ```sh
 bash builds/token-meter/app/test.sh --live
@@ -120,7 +138,16 @@ bash builds/token-meter/app/test.sh --live-claude
 "builds/token-meter/app/dist/Token Meter.app/Contents/MacOS/TokenMeter" --smoke
 ```
 
-Native smoke requires a logged-in macOS GUI session. It uses separate preferences and exercises both widgets, resizing, recovery, manual entry, alerts, and the coach. Synthetic fixtures test the Claude bridge’s preservation and privacy behavior. Physical dragging and every fullscreen application still benefit from a human check.
+Native smoke requires a logged-in macOS GUI session, but uses synthetic account/context fixtures and separate preferences: it does not access sign-ins or spend model tokens. It exercises both quota rows, freshness/error states, independent window alerts, accessibility, recovery, manual input and the coach.
+
+For explicit repeated live parity checks, using your existing sign-ins:
+
+```sh
+python3 builds/token-meter/app/Tests/quota_live_check.py --provider codex --samples 3
+python3 builds/token-meter/app/Tests/quota_live_check.py --provider claude --samples 3
+```
+
+These compare the same authenticated response with the native display state, with usage values omitted from output. Stop another copy of the meter first to avoid duplicate provider polling. Native physical inspection may depend on computer-use permissions; tests are not a claim that every fullscreen application was manually exercised.
 
 To regenerate the documentation images from the production renderer:
 

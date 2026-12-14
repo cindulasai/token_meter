@@ -1,72 +1,47 @@
-# Token Meter · native macOS
+# Token Meter 2.0 · reliability repair
 
-Version 1.2 opens **Codex and Claude together**. Each owns a separate floating window, status icon, preferences domain, source reader, manual budget, alerts and coach. The main README contains illustrated setup and usage examples.
+The root README contains illustrated setup, source/freshness rules and limitations. Account quotas now come **only from authenticated provider reads**. Historical logs/status-line caches remain separate context/coach sources.
 
-## Claude data and connector
-
-Claude reads main-conversation JSONL under `~/.claude/projects` (or `$CLAUDE_CONFIG_DIR/projects`). Subagent directories are excluded. Fresh input, cache-creation input and cache-read input are added once. Transcripts establish last-turn counts, not subscription percentage or context size; those stay unavailable until the official status-line feed supplies them.
-
-Right-click the Claude widget → Connect Claude Code usage feed, or run `python3 integrations/claude_bridge.py --install`. The bridge saves the previous status-line object, keeps unrelated settings and formatting, chains the original command with its original input, and requests one-second status-line refresh. It atomically writes only allowlisted context/quota counters, report time and session identity to private local JSON files. Invalid numeric fields are rejected. Its code is bundled as an app resource.
-
-The installed bridge is under `~/.claude/token-meter/bridge.py`; run it with `--uninstall` to restore the original status line. Existing settings are backed up locally with private permissions. No settings or real usage feed files belong in this repository. Configuration is reversible and neither credentials nor auth APIs are used to obtain quota.
-
-For the same subscription account, Claude Code’s reported account allowance can reflect shared desktop/web usage; the local prompt coach reads Code transcripts only. It does not scrape Claude desktop or browser prompts. Account snapshots still depend on Code receiving fresh upstream information. API-key sessions may have no subscription quota window. Each missing window is explicitly unavailable. Context is matched to its session; it is not silently borrowed from another active Code session.
-
-The Claude mascot is an original coral starburst, rendered natively with the same expression states and alert motion as Codex’s separate round mascot. Both honor reduced motion.
+## Run and verify
 
 From this directory:
 
 ```sh
 bash test.sh
 bash build.sh
-open "dist/Token Meter.app"
-```
-
-macOS 14+, Swift compiler from Xcode Command Line Tools. No downloaded dependencies. `build.sh` creates an ad-hoc-signed app for the current CPU architecture. A downloaded build may require macOS's normal first-open confirmation because it is not Developer ID notarized.
-
-## Controls
-
-Right-click the widget or click its menu-bar chart icon for all properties. Drag the widget to move; drag its lower-right corner to resize. Double-click changes compact / percentage-only mode. Option-scroll adjusts text size. Resizes down to a readable 48 × 24-point badge; there is no claim of the smallest possible window. Text scales with the badge. Detailed fields are hidden automatically when the window is too small.
-
-Always-on-top and all-Spaces behavior use a native floating panel. macOS fullscreen/exclusive applications can impose their own policies. Lock disables dragging/resizing; click-through lets input reach underlying apps and is intentionally reset on relaunch. Use the menu-bar icon or reopen the app to recover. Right-click → Launch at login enables/disables a per-user LaunchAgent. On this machine it was enabled at the user's request. This starts after GUI login, not before login; no root daemon is installed.
-
-## Measurements and data
-
-- Account automatic: longest account quota window reported by Codex (usually weekly). Short and weekly can also be selected explicitly. Window duration, rather than the names `primary` and `secondary`, determines which is which.
-- Context: last reported conversation turn's total tokens divided by its reported context window. This is an approximation of reported conversation context, not account quota or remaining billing credit. Latest activity is selected by token-report timestamp across recent sessions.
-- Manual: your entered tokens used / your entered token limit. Add tokens and Set manual usage & budget switch the meter to this mode. Counts are rounded to whole tokens; positive limits must round above zero. Invalid values are rejected without changing prior values; totals above the limit are retained while percentage is capped at 100.
-
-Reads `~/.codex/sessions/**/*.jsonl`, or `$CODEX_HOME/sessions`, or a folder selected from the menu. Starts with bounded tails (4 MiB) from the 24 most recently modified files, then reads appended bytes incrementally, preserving partial JSONL records. Checks existing files and discovers new files every second by default. Very long tool output or unusually many simultaneous sessions may delay discovery of a report; a previously cached report is retained. Archived `.zst` sessions are not read. No `auth.json`, API credentials, prompts or responses are displayed or uploaded. The reader uses raw JSONL I/O buffers; after classification it retains token metadata and prompt measurements, not prompt text. There are no on-disk coach records.
-
-Account percentages expire at the reported reset time and then show unavailable; the app never assumes a reset means zero usage. Without a reported reset time, a quota is accepted for at most one hour. Hover for the metric, last reset detail, and controls; Usage details shows the last report timestamp. Missing logs or windows show unavailable, not fabricated numbers. No network polling or token-spending requests are made.
-
-Presentation settings and manual budget persist in UserDefaults domain `com.cindulasai.TokenMeter`. Smoke tests use a separate domain. Data-source paths are local preferences, not repository files.
-
-## Expressive face and alerts
-
-The face represents **used** percentage, even when the number shows remaining: happy <20%, cool <40%, focused <60%, uneasy <75%, worried <90%, panic <100%, knocked-out at 100%. Missing data shows a waiting face. Right-click to hide the face or disable animation. Native vector drawing stays legible at badge size.
-
-A drop in **remaining** quota (a rise in used quota) of 5 percentage points within 60 seconds triggers an 8-second shocked-face shake and pulsing orange border. A menu-bar warning persists for 60 seconds. Choose 3/5/10pp sensitivity, optional sound, preview, or dismissal from right-click. A 30-second cooldown and unchanged-reading checks prevent repeated alarms. First reports, metric/source/session switches, quota resets, missing data, context compaction and manual budget edits establish a new baseline; they do not generate false spending alerts. Add-tokens within an already-selected manual budget is eligible for alerts. No OS notification permissions are needed. Reduce Motion uses a static highlight.
-
-## Live token-saving coach
-
-Right-click → Live token-saving coach opens a window refreshed along with local reports. It measures the latest local prompt's character/line count, long repeated lines, pasted-code/log indicators and simple output-budget phrases. Advice includes referencing files instead of pasting dumps, deduplicating instructions, giving a concise output contract, and using a compact handoff for unrelated tasks when conversation context is large. Last-turn input/output/cache advice is matched to the same conversation as the profiled prompt and may precede that prompt's response. It never treats conversation totals as the prompt's own token count.
-
-Prompt estimates use roughly four characters per token; they are approximate, particularly for code and non-English text. These are transparent local rules rather than semantic prompt review. The coach makes no API/model requests and spends no extra tokens. It cannot promise exact savings or infer Codex quota accounting from cache ratio. The detailed meter and hover text surface the current leading tip; the coach window shows the actionable suggestions.
-
-## Login startup
-
-The toggle writes/removes `~/Library/LaunchAgents/com.cindulasai.TokenMeter.login.plist`, which runs `/usr/bin/open -g` on this app's bundle at GUI login. Enable it from the final installed location so the saved path stays valid. Moving or deleting the app requires re-enabling startup from its new location. Quit remains respected until the next login; there is no keep-alive restart loop.
-
-## Verification
-
-```sh
-bash test.sh
-bash test.sh --live
-bash build.sh
-"dist/Token Meter.app/Contents/MacOS/TokenMeter" --probe
-"dist/Token Meter.app/Contents/MacOS/TokenMeter" --probe-claude
 "dist/Token Meter.app/Contents/MacOS/TokenMeter" --smoke
 ```
 
-`--live` and native smoke require existing local Codex reports. Unit tests use synthetic fixtures and work without a Codex account. Native smoke requires a logged-in macOS GUI session, exercises the actual window/modes/menu/manual budget and separate preferences, then exits. It does not test visual interaction in every fullscreen application.
+From the repository root, `bash launch.sh` builds, quits older copies, installs to `~/Applications/Token Meter.app`, verifies signing, and launches that bundle. `--version` reports the installed version. Startup remains a per-user LaunchAgent pointing to the installed bundle.
+
+Requires macOS 14+, Swift/Xcode Command Line Tools, Python 3, and existing provider sign-ins. Codex CLI must be installed or bundled in ChatGPT/Codex. Claude account reads use the default Claude Code OAuth credential in macOS Keychain; a custom `CLAUDE_CONFIG_DIR` is rejected rather than silently using another account. Credentials are never logged, stored by this app, rotated, or forwarded across redirects.
+
+## Data paths
+
+- `integrations/quota_monitor.py` owns authenticated account reads. Codex uses JSON-RPC `account/rateLimits/read`; Claude uses its first-party OAuth profile/usage endpoints. Claude is normally polled every 15 seconds and Codex every 5, with adaptive backoff and `Retry-After` handling. OAuth usage is not a stable public Claude API contract.
+- `Sources/LiveQuota.swift` validates provider, source, account identity, timestamp, both independent window fields and expiry. Errors hide live numbers; observations become stale after 15 seconds for Codex / 30 for Claude. A future reset is not freshness.
+- `Sources/AccountView.swift` renders both windows, separate bars/reset times, actual acquisition age and account label/fingerprint. Screen-reader values include both rows. Missing windows never become zero. Overage values are retained; only bars are clipped.
+- The native presentation timer runs every second independently of quota network work or local transcript scanning. Each window has a separate alert detector keyed to account and reset period.
+- `Usage.swift` / `Claude.swift` read local context/token records for context and coaching only. They cannot overwrite live account quotas.
+- `claude_bridge.py` is optional for context. Its cache declares `unverified_session_cache`, with `written_at` separate from content observation time. Replayed snapshots never renew their observation time.
+
+## Tests
+
+`test.sh` runs synthetic native parsers/state, independent Python source normalization/security/backoff tests, and the context bridge's privacy/preservation/restore checks. It never accesses live sign-ins. `--smoke` uses isolated fixture preferences without live credentials.
+
+Opt-in live comparisons (build the `.build/usage-tests` oracle with `test.sh` first):
+
+```sh
+python3 Tests/quota_live_check.py --provider codex --samples 3
+python3 Tests/quota_live_check.py --provider claude --samples 3
+```
+
+The exact authenticated helper event is passed to native state and compared, not a later response whose quota may legitimately have changed. Output omits real account values. Avoid duplicate meter processes while doing live checks. Provider throttling is a real failure state, not a reason to bypass retry restrictions.
+
+For temporary installed-GUI diagnostics, launch the built app with `TOKEN_METER_DIAGNOSTICS=/private/path`. Each provider writes a private 0600 JSON status file containing account fingerprint, source time, rendered row labels and errors; it contains no credential or prompt text. This feature is opt-in and off by default. `Tests/runtime_acceptance.py` observes these files without calling providers, checks one-second presentation ticks and source-to-label parity, and verifies unavailable states hide percentages. Do not commit personal diagnostic files.
+
+## Accuracy boundary
+
+The meter can faithfully reproduce a provider response and show its age. It cannot force immediate server accounting or guarantee correct unseen values during an outage. A verified response describes the connected CLI account, which must match any desktop/web account you want to monitor. Claude's direct account endpoint can reflect shared subscription usage without reading desktop/browser prompt text. Display is rounded to at most two decimal places; raw values remain intact in native state.
+
+Both quota rows need at least 144 × 88 points; shrinking account views to a 48 × 24 number would hide critical information. Context/manual modes retain the earlier small badge sizes. Native fullscreen policies vary by application.

@@ -5,6 +5,45 @@ func check(_ value: @autoclosure () -> Bool, _ name: String) {
     guard value() else { fatalError("FAIL: \(name)") }
     checks += 1
 }
+let verifiedNow = Date(timeIntervalSince1970: 1900000000)
+func verifiedEvent(_ account: String = "account-A", time: Double = 1900000000) -> [String: Any] {
+    ["kind": "success", "provider": "codex", "source": "codex_rpc", "account_key": account, "account_label": "a…@example.invalid", "fetched_at": time,
+     "quotas": [["minutes": 300, "used_percent": 17.5, "resets_at": 1900000100], ["minutes": 10080, "used_percent": 94.0, "resets_at": 1900100000]]]
+}
+var verified = LiveQuotaState(provider: .codex)
+verified.apply(verifiedEvent(), at: verifiedNow)
+check(verified.used(minutes: 300, at: verifiedNow) == 17.5 && verified.used(minutes: 10080, at: verifiedNow) == 94, "both authenticated windows shown exactly")
+check(!verified.isLive(at: verifiedNow.addingTimeInterval(16)), "future reset does not make old observations fresh")
+check(verified.used(minutes: 10080, at: verifiedNow.addingTimeInterval(16)) == nil, "stale data is never presented as verified usage")
+verified.apply(verifiedEvent(time: 1899999990), at: verifiedNow)
+check(verified.report?.fetchedAt == verifiedNow, "older responses cannot overwrite newer source data")
+var changed = verifiedEvent("account-B", time: 1900000001)
+changed["quotas"] = [["minutes": 300, "used_percent": 2, "resets_at": 1900000200]]
+verified.apply(changed, at: verifiedNow.addingTimeInterval(1))
+check(verified.report?.accountKey == "account-B" && verified.used(minutes: 10080, at: verifiedNow.addingTimeInterval(1)) == nil, "account switch never carries an old weekly window")
+verified.apply(["kind": "error", "provider": "codex", "error_kind": "network", "message": "Offline", "next_poll_at": 1900000030], at: verifiedNow.addingTimeInterval(2))
+check(verified.used(minutes: 300, at: verifiedNow.addingTimeInterval(2)) == nil, "failed provider check never looks live")
+verified.apply(verifiedEvent("account-B", time: 1900000003), at: verifiedNow.addingTimeInterval(3))
+check(verified.isLive(at: verifiedNow.addingTimeInterval(3)), "valid provider response recovers from error")
+var expired = verifiedEvent(time: 1900000004)
+expired["quotas"] = [["minutes": 300, "used_percent": 99, "resets_at": 1900000004], ["minutes": 10080, "used_percent": 104.5, "resets_at": 1900100000]]
+verified.apply(expired, at: verifiedNow.addingTimeInterval(4))
+check(verified.used(minutes: 300, at: verifiedNow.addingTimeInterval(4)) == nil && verified.used(minutes: 10080, at: verifiedNow.addingTimeInterval(4)) == 104.5, "expired short window does not erase weekly or clamp reported overage")
+var wrong = verifiedEvent(time: 1900000005); wrong["source"] = "claude_api"
+verified.apply(wrong, at: verifiedNow.addingTimeInterval(5))
+check(!verified.isLive(at: verifiedNow.addingTimeInterval(5)), "wrong provider/source fails closed")
+var future = verifiedEvent(time: 1900001000)
+verified.apply(future, at: verifiedNow)
+check(!verified.isLive(at: verifiedNow), "future observation timestamp rejected")
+var bad = verifiedEvent(); bad["account_key"] = ""
+verified.apply(bad, at: verifiedNow)
+check(!verified.isLive(at: verifiedNow), "unidentified account never displayed as verified")
+var claudeFreshness = LiveQuotaState(provider: .claude)
+var claudeVerified = verifiedEvent(); claudeVerified["provider"] = "claude"; claudeVerified["source"] = "claude_api"
+claudeFreshness.apply(claudeVerified, at: verifiedNow)
+check(claudeFreshness.isLive(at: verifiedNow.addingTimeInterval(29)) && !claudeFreshness.isLive(at: verifiedNow.addingTimeInterval(31)), "Claude freshness matches conservative API cadence and still expires")
+claudeFreshness.apply(["kind": "error", "provider": "claude", "error_kind": "rate_limited", "message": "Provider retry required", "next_poll_at": 1900000120], at: verifiedNow)
+check(claudeFreshness.status(at: verifiedNow) == "RATE LIMITED" && claudeFreshness.unavailableReason(minutes: 300, at: verifiedNow) == "RATE LIMITED", "rate limiting is explicitly labeled instead of pretending to be live")
 let event = #"{"timestamp":"2026-11-29T20:58:36Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1000,"cached_input_tokens":800,"output_tokens":100,"reasoning_output_tokens":50,"total_tokens":1100},"last_token_usage":{"input_tokens":200,"output_tokens":50,"total_tokens":250},"model_context_window":1000},"rate_limits":{"limit_id":"codex","primary":{"used_percent":94,"window_minutes":10080,"resets_at":2000000000},"secondary":{"used_percent":30,"window_minutes":300,"resets_at":2000000000}}}}"#
 let s = UsageSample.parse(event)!
 check(s.total == 1100, "cached/reasoning tokens not added twice")
@@ -66,6 +105,9 @@ _ = slow.observe(used: 10, key: "x", at: now)
 check(slow.observe(used: 20, key: "x", at: now.addingTimeInterval(61)) == nil, "slow accumulation is not sudden")
 _ = slow.observe(used: 5, key: "x", at: now.addingTimeInterval(62))
 check(slow.observe(used: 11, key: "x", at: now.addingTimeInterval(63)) == 6, "decrease rebaselines without alarm")
+var overage = UsageDropDetector()
+_ = overage.observe(used: 99, key: "same-account-window", at: now)
+check(overage.observe(used: 104.5, key: "same-account-window", at: now.addingTimeInterval(1)) == 5.5, "overage still triggers a sudden-spend alert")
 let largePrompt = PromptProfile.measure(String(repeating: "This is a repeated instruction line.\n", count: 40), at: now)
 check(largePrompt.repeatedLines == 39 && largePrompt.pastedBlock, "prompt measurements catch repetition and pasted blocks")
 check(TokenCoach.tips(prompt: largePrompt, usage: nil).contains { $0.title == "Remove repeated instructions" }, "coach advice grounded in repetition")
@@ -124,13 +166,27 @@ if CommandLine.arguments.contains("--live") {
     let source = URL(fileURLWithPath: ProcessInfo.processInfo.environment["CODEX_HOME"] ?? NSHomeDirectory() + "/.codex").appendingPathComponent("sessions")
     let live = UsageReader(root: source).read()
     check(live.session != nil, "real local session has token usage")
-    check(!live.quotas.isEmpty, "real local session has account quota")
-    print("PASS: live local Codex usage and quota discovered (values omitted for privacy)")
+    print("PASS: local Codex conversation data discovered (not an account-quota authority)")
 }
 if CommandLine.arguments.contains("--live-claude") {
     let live = UsageReader(root: UsageProvider.claude.defaultRoot, provider: .claude).read()
     check(live.session != nil, "real Claude usage discovered")
     check(live.session?.contextPercent != nil, "real Claude context percentage supplied")
-    check(live.quotas.contains { $0.percent() != nil }, "real Claude account window supplied")
-    print("PASS: live Claude context and account quota available (values omitted for privacy)")
+    print("PASS: local Claude conversation context discovered (not an account-quota authority)")
+}
+if CommandLine.arguments.contains("--verify-live-event") {
+    let data = FileHandle.standardInput.readDataToEndOfFile()
+    let event = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+    let provider = UsageProvider(rawValue: event["provider"] as! String)!
+    var state = LiveQuotaState(provider: provider); state.apply(event)
+    check(state.isLive(), "authenticated provider event accepted by native display state")
+    check(state.report?.accountKey == event["account_key"] as? String, "native account identity equals authenticated source")
+    for raw in event["quotas"] as! [[String: Any]] {
+        let minutes = raw["minutes"] as! Int
+        let reset = number(raw["resets_at"])
+        if reset.map({ $0 > Date().timeIntervalSince1970 }) ?? true {
+            check(state.used(minutes: minutes) == number(raw["used_percent"]), "native display value exactly equals provider event for \(minutes) minutes")
+        }
+    }
+    print("PASS: \(provider.title) authenticated source → native state parity (values omitted)")
 }

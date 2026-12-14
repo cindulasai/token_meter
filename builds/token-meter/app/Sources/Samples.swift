@@ -4,11 +4,11 @@ import AppKit
 func renderReadmeSamples(codex: AppController, claude: AppController, directory: URL) {
     try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     let controllers = [codex, claude]
-    let previous = controllers.map { ($0.snapshot, $0.mode, $0.metric, $0.animateFace, $0.remaining, $0.alertUntil, $0.previewAlert) }
+    let previous = controllers.map { ($0.snapshot, $0.mode, $0.metric, $0.animateFace, $0.remaining, $0.alertUntil, $0.previewAlert, $0.liveQuota) }
     defer {
         for (index, c) in controllers.enumerated() {
             let p = previous[index]
-            c.snapshot = p.0; c.mode = p.1; c.metric = p.2; c.animateFace = p.3; c.remaining = p.4; c.alertUntil = p.5; c.previewAlert = p.6
+            c.snapshot = p.0; c.mode = p.1; c.metric = p.2; c.animateFace = p.3; c.remaining = p.4; c.alertUntil = p.5; c.previewAlert = p.6; c.liveQuota = p.7
         }
     }
     for (index, c) in controllers.enumerated() {
@@ -18,6 +18,9 @@ func renderReadmeSamples(codex: AppController, claude: AppController, directory:
         usage.countTitle = index == 0 ? "Session tokens" : "Current context tokens"
         c.snapshot = UsageSnapshot(session: usage, sessionName: "demo", quotas: [q], prompt: PromptProfile.measure(String(repeating: "Please fix this function and explain every step in detail.\n", count: 60), at: Date()), promptUsage: usage)
         c.metric = "auto"; c.mode = "compact"; c.animateFace = false; c.remaining = false; c.alertUntil = .distantPast
+        c.liveQuota = LiveQuotaState(provider: c.provider)
+        let now = Date().timeIntervalSince1970
+        c.liveQuota.apply(["kind": "success", "provider": c.provider.rawValue, "source": index == 0 ? "codex_rpc" : "claude_api", "account_key": "demo-\(c.provider.rawValue)", "account_label": "d…@example.invalid", "fetched_at": now, "quotas": [["minutes": 300, "used_percent": index == 0 ? 28 : 18, "resets_at": now + 7200], ["minutes": 10080, "used_percent": index == 0 ? 67 : 92, "resets_at": now + 172800]]])
     }
     let white = NSColor(white: 0.95, alpha: 1)
     let muted = NSColor(white: 0.65, alpha: 1)
@@ -38,36 +41,36 @@ func renderReadmeSamples(codex: AppController, claude: AppController, directory:
         image.unlockFocus()
         if let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff), let data = rep.representation(using: .png, properties: [:]) { try? data.write(to: directory.appendingPathComponent(name + ".png")) }
     }
-    canvas("overview", width: 620, height: 295) {
-        label("Two providers. One glance.", NSRect(x: 28, y: 230, width: 560, height: 40), size: 28, weight: .semibold)
-        label("Real reported usage. Separate personalities. A tiny place on your desktop.", NSRect(x: 28, y: 190, width: 560, height: 36), size: 13, color: muted)
-        widget(codex, x: 45, y: 95, width: 240, height: 80)
-        widget(claude, x: 335, y: 95, width: 240, height: 80)
-        label("Codex · the cool round companion", NSRect(x: 45, y: 53, width: 245, height: 30), size: 11, color: codex.tint)
-        label("Claude · the warm starburst companion", NSRect(x: 335, y: 53, width: 245, height: 30), size: 11, color: claude.tint)
+    canvas("overview", width: 620, height: 370) {
+        label("Two providers. Both limits. Verified.", NSRect(x: 28, y: 300, width: 570, height: 40), size: 27, weight: .semibold)
+        label("Authenticated account reads. Five-hour + weekly. Visible source age.", NSRect(x: 28, y: 258, width: 560, height: 36), size: 13, color: muted)
+        widget(codex, x: 45, y: 110, width: 224, height: 126)
+        widget(claude, x: 335, y: 110, width: 224, height: 126)
+        label("Codex · account-scoped RPC", NSRect(x: 45, y: 68, width: 245, height: 30), size: 11, color: codex.tint)
+        label("Claude · authenticated usage API", NSRect(x: 335, y: 68, width: 245, height: 30), size: 11, color: claude.tint)
     }
-    canvas("modes", width: 900, height: 545) {
-        label("Keep only the detail you need.", NSRect(x: 28, y: 495, width: 840, height: 35), size: 25, weight: .semibold)
+    canvas("modes", width: 900, height: 650) {
+        label("Both limits stay visible in every account view.", NSRect(x: 28, y: 600, width: 840, height: 35), size: 25, weight: .semibold)
         for (row, c) in controllers.enumerated() {
-            let top: CGFloat = row == 0 ? 420 : 215
+            let top: CGFloat = row == 0 ? 520 : 270
             label(c.provider.title, NSRect(x: 28, y: top + 16, width: 220, height: 22), size: 14, color: c.tint, weight: .semibold)
             for (column, mode) in ["percent", "compact", "detailed"].enumerated() {
                 let x = CGFloat(column) * 290 + 28
-                let size = mode == "percent" ? NSSize(width: 64, height: 28) : mode == "compact" ? NSSize(width: 192, height: 72) : NSSize(width: 248, height: 152)
+                let size = mode == "percent" ? NSSize(width: 144, height: 88) : mode == "compact" ? NSSize(width: 224, height: 126) : NSSize(width: 272, height: 196)
                 c.mode = mode
                 widget(c, x: x, y: top - size.height, width: size.width, height: size.height)
-                label(mode == "percent" ? "Percentage badge · down to 48 × 24" : mode == "compact" ? "Compact · face + progress" : "Details · reset + tokens + a tip", NSRect(x: x, y: top - size.height - 29, width: 270, height: 24), size: 11, color: muted)
+                label(mode == "percent" ? "Quota badge · 144 × 88" : mode == "compact" ? "Compact · both limits + account" : "Details · source + both reset times", NSRect(x: x, y: top - size.height - 29, width: 280, height: 24), size: 11, color: muted)
             }
         }
     }
-    canvas("alerts", width: 620, height: 230) {
-        label("Catch a sudden spend before it snowballs.", NSRect(x: 28, y: 175, width: 570, height: 35), size: 23, weight: .semibold)
+    canvas("alerts", width: 620, height: 300) {
+        label("Watch either window, not just the larger one.", NSRect(x: 28, y: 245, width: 570, height: 35), size: 22, weight: .semibold)
         for (i, c) in controllers.enumerated() {
             c.mode = "compact"; c.alertUntil = Date().addingTimeInterval(8); c.previewAlert = true
-            widget(c, x: CGFloat(i) * 290 + 45, y: 76, width: 240, height: 80)
+            widget(c, x: CGFloat(i) * 290 + 45, y: 95, width: 224, height: 126)
             c.alertUntil = .distantPast
         }
-        label("A shocked face + visible border. Default: 5 percentage points spent within 60 seconds.", NSRect(x: 28, y: 40, width: 570, height: 28), size: 12, color: muted)
+        label("Independent 5-hour and weekly alerts. Account changes and resets start a new baseline.", NSRect(x: 28, y: 44, width: 570, height: 35), size: 12, color: muted)
     }
     canvas("coach", width: 710, height: 430) {
         label("Useful advice. Zero extra model calls.", NSRect(x: 28, y: 370, width: 650, height: 35), size: 25, weight: .semibold)
@@ -79,5 +82,18 @@ func renderReadmeSamples(codex: AppController, claude: AppController, directory:
             label(tip.action, NSRect(x: 28, y: top - 90, width: 650, height: 84), size: 13, color: white)
         }
         label("Rule-based suggestions · approximate prompt estimates · prompt text is discarded", NSRect(x: 28, y: 38, width: 650, height: 23), size: 11, color: muted)
+    }
+    canvas("reliability", width: 900, height: 315) {
+        label("No reassuring numbers when the source is unavailable.", NSRect(x: 28, y: 257, width: 840, height: 35), size: 24, weight: .semibold)
+        let original = codex.liveQuota
+        codex.mode = "compact"
+        for index in 0..<3 {
+            codex.liveQuota = original
+            if index == 1 { codex.liveQuota.error = "Network unavailable" }
+            if index == 2, let r = original.report { codex.liveQuota.report = VerifiedQuotaReport(provider: r.provider, accountKey: r.accountKey, accountLabel: r.accountLabel, source: r.source, fetchedAt: Date().addingTimeInterval(-30), quotas: r.quotas) }
+            widget(codex, x: CGFloat(index) * 290 + 28, y: 106, width: 224, height: 126)
+            label(["Fresh authenticated read", "Provider request failed", "Last success is too old"][index], NSRect(x: CGFloat(index) * 290 + 28, y: 65, width: 270, height: 25), size: 12, color: muted)
+        }
+        codex.liveQuota = original
     }
 }

@@ -1,0 +1,4 @@
+COMMAND: python3 app/Tests/runtime_acceptance.py PRIVATE_DIAGNOSTIC_DIRECTORY --seconds 95
+PASS: codex installed GUI — 20 distinct authenticated reports, 95 presentation ticks, exact rendered-label parity; degraded states: none; values omitted
+PASS: claude installed GUI — 5 distinct authenticated reports, 95 presentation ticks, exact rendered-label parity; degraded states: none; values omitted
+EXIT_CODE: 0

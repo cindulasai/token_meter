@@ -148,7 +148,7 @@ struct UsageDropDetector {
     private var lastAlert: Date?
     init(threshold: Double = 5) { self.threshold = threshold }
     mutating func observe(used: Double?, key newKey: String, at now: Date = Date()) -> Double? {
-        guard let used, used.isFinite, (0...100).contains(used) else { self = UsageDropDetector(threshold: threshold); return nil }
+        guard let used, used.isFinite, used >= 0 else { self = UsageDropDetector(threshold: threshold); return nil }
         if newKey != key || history.last.map({ used < $0.1 || now < $0.0 }) == true {
             key = newKey; history = []; lastAlert = nil
         }

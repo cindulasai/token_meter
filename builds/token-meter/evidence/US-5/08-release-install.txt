@@ -1,0 +1,7 @@
+COMMAND: bash launch.sh; installed --version; source/installed executable and helper equality; startup plist validation
+dist/Token Meter.app: replacing existing signature
+Built: /Users/bot/token_meter/builds/token-meter/app/dist/Token Meter.app
+Stopped 1 existing Token Meter instance(s)
+Token Meter 2.0.0
+/Users/bot/Library/LaunchAgents/com.cindulasai.TokenMeter.login.plist: OK
+EXIT_CODE: 0

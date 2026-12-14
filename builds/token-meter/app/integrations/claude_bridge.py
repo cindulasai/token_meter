@@ -42,7 +42,8 @@ def numbers(obj, keys):
 def sanitize(data):
     context = data.get("context_window") or {}
     result = {
-        "schema_version": 1,
+        "schema_version": 2,
+        "quota_authority": "unverified_session_cache",
         "recorded_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "session_id": str(data.get("session_id") or "unknown"),
         "context_window": numbers(context, ["context_window_size", "used_percentage", "remaining_percentage", "total_input_tokens", "total_output_tokens"]),
@@ -118,9 +119,19 @@ def run():
     data = json.loads(raw)
     cleaned = sanitize(data)
     name = hashlib.sha256(cleaned["session_id"].encode()).hexdigest()[:32]
+    target = home() / "token-meter/status" / (name + ".json")
+    # A status-line timer replays cached JSON. File write time is not an upstream measurement.
+    cleaned["written_at"] = cleaned["recorded_at"]
+    try:
+        previous_data = json.loads(target.read_text())
+        measured = lambda value: {k: v for k, v in value.items() if k not in ("recorded_at", "written_at")}
+        if measured(previous_data) == measured(cleaned):
+            cleaned["recorded_at"] = previous_data["recorded_at"]
+    except (OSError, ValueError, KeyError):
+        pass
     # Fail open: a meter write failure must not break an existing status line.
     try:
-        atomic_json(home() / "token-meter/status" / (name + ".json"), cleaned)
+        atomic_json(target, cleaned)
     except OSError:
         pass
     previous = home() / "token-meter/original-statusline.json"

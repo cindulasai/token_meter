@@ -21,8 +21,8 @@ final class MeterView: NSView {
             while let next = win.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
                 if next.type == .leftMouseUp { break }
                 let mouse = NSEvent.mouseLocation
-                let width = max(48, frame.width + mouse.x - origin.x)
-                let height = max(24, frame.height - mouse.y + origin.y)
+                let width = min(win.maxSize.width, max(win.minSize.width, frame.width + mouse.x - origin.x))
+                let height = min(win.maxSize.height, max(win.minSize.height, frame.height - mouse.y + origin.y))
                 win.setFrame(NSRect(x: frame.minX, y: frame.maxY - height, width: width, height: height), display: true)
             }
             app.saveFrame()
@@ -40,8 +40,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let prefs: UserDefaults
     let preferenceDomain: String
     var companion: AppController?
+    var liveQuota: LiveQuotaState
+    var quotaMonitor: LiveQuotaMonitor?
+    var windowDetectors: [Int: UsageDropDetector] = [:]
+    var alertedWindow = ""
     init(provider: UsageProvider = .codex) {
         self.provider = provider
+        self.liveQuota = LiveQuotaState(provider: provider)
         let smoke = CommandLine.arguments.contains("--smoke") ? ".Smoke" : ""
         preferenceDomain = "com.cindulasai.TokenMeter" + smoke + (provider == .claude ? ".Claude" : "")
         prefs = provider == .codex && smoke.isEmpty ? .standard : UserDefaults(suiteName: preferenceDomain)!
@@ -54,6 +59,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var timer: Timer?
     let work = DispatchQueue(label: "com.cindulasai.TokenMeter.reader", qos: .utility)
     var reading = false
+    var lastLocalRead = Date.distantPast
     var reader: UsageReader!
     var snapshot = UsageSnapshot()
     var mode = "compact"
@@ -79,11 +85,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var lastCoachText = ""
     var alarm: Bool { Date() < alertUntil }
     var motionAllowed: Bool { animateFace && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    var isAccountMetric: Bool { metric != "context" && metric != "manual" }
     var usedPercent: Double? {
         switch metric {
         case "context": return snapshot.session?.contextPercent
         case "manual": return budget.percent
-        default: return quota?.percent()
+        default:
+            let values = [300, 10080].compactMap { liveQuota.used(minutes: $0) }
+            return values.count == 2 ? values.max() : nil
         }
     }
     var mood: TokenMood { TokenMood.forUsage(usedPercent) }
@@ -93,7 +102,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var dropKey: String {
         if metric == "manual" { return "manual:\(budget.limit)" }
         if metric == "context" { return "context:\(snapshot.sessionName ?? "none"):\(snapshot.session?.contextWindow ?? 0)" }
-        return "quota:\(quota?.minutes ?? 0):\(quota?.resets?.timeIntervalSince1970 ?? 0)"
+        return "quota:\(liveQuota.report?.accountKey ?? "unknown"):\(quota?.minutes ?? 0):\(quota?.resets?.timeIntervalSince1970 ?? 0)"
     }
     var locked = false
     var pinned = true
@@ -105,19 +114,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return provider.defaultRoot
     }
     var quota: Quota? {
-        let values = snapshot.quotas
-        if metric == "short" { return values.filter { $0.minutes < 10080 }.min { $0.minutes < $1.minutes } }
-        if metric == "weekly" { return values.first { $0.minutes >= 10080 } }
-        return values.max { $0.minutes < $1.minutes }
+        guard liveQuota.isLive() else { return nil }
+        return liveQuota.report?.quotas.filter { liveQuota.used(minutes: $0.minutes) != nil }.max { $0.used < $1.used }
     }
     var percent: Double? {
-        let used: Double?
-        switch metric {
-        case "context": used = snapshot.session?.contextPercent
-        case "manual": used = budget.percent
-        default: used = quota?.percent()
-        }
-        return used.map { remaining ? 100 - $0 : $0 }
+        return usedPercent.map { remaining ? 100 - $0 : $0 }
     }
     var metricTitle: String {
         switch metric {
@@ -125,7 +126,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         case "manual": return "Manual budget"
         case "short": return quota?.title ?? "Short window"
         case "weekly": return "Weekly"
-        default: return quota?.title ?? "Account usage"
+        default: return "5-hour + weekly"
         }
     }
     var dark: Bool {
@@ -149,6 +150,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         if CommandLine.arguments.contains("--smoke") { prefs.removePersistentDomain(forName: preferenceDomain) }
         load()
+        let migratingQuotaDisplay = !prefs.bool(forKey: "verifiedQuotaUpgrade")
+        if migratingQuotaDisplay {
+            metric = "auto"; mode = "compact"
+            prefs.set(metric, forKey: "metric"); prefs.set(mode, forKey: "mode")
+            prefs.set(true, forKey: "verifiedQuotaUpgrade")
+        }
         reader = UsageReader(root: source, provider: provider)
         panel = MeterPanel(contentRect: NSRect(x: 0, y: 0, width: 192, height: 72), styleMask: [.borderless, .resizable, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.title = "Token Meter · \(provider.title)"
@@ -160,6 +167,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         panel.becomesKeyOnlyIfNeeded = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         panel.minSize = NSSize(width: 48, height: 24)
+        if isAccountMetric { panel.minSize = NSSize(width: 144, height: 88) }
         panel.maxSize = NSSize(width: 800, height: 600)
         panel.delegate = self
         panel.level = pinned ? .floating : .normal
@@ -175,7 +183,21 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         status.button?.target = self
         status.button?.action = #selector(statusClicked)
         restoreFrame()
+        if isAccountMetric && (panel.frame.width < 192 || panel.frame.height < 100) { resize(NSSize(width: 224, height: 126)) }
+        if migratingQuotaDisplay { dock() }
         panel.orderFrontRegardless()
+        if CommandLine.arguments.contains("--smoke") {
+            let now = Date().timeIntervalSince1970
+            liveQuota.apply(["kind": "success", "provider": provider.rawValue, "source": provider == .codex ? "codex_rpc" : "claude_api", "account_key": "smoke-account-\(provider.rawValue)", "account_label": "fixture@example.invalid", "fetched_at": now, "quotas": [["minutes": 300, "used_percent": 20, "resets_at": now + 3600], ["minutes": 10080, "used_percent": 70, "resets_at": now + 86400]]])
+            let usage = UsageSample(timestamp: Date(), total: 9000, last: 4500, contextWindow: 10000, quotas: [], input: 4000, cachedInput: 3000, output: 500)
+            snapshot = UsageSnapshot(session: usage, sessionName: "smoke-fixture", prompt: PromptProfile.measure("Fix example.swift; diff only.", at: Date()), promptUsage: usage)
+        } else {
+            quotaMonitor = LiveQuotaMonitor(provider: provider) { [weak self] event in
+                guard let self else { return }
+                self.liveQuota.apply(event); self.updatePresentation()
+            }
+            quotaMonitor?.start()
+        }
         restartTimer()
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(woke), name: NSWorkspace.didWakeNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(screenChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
@@ -250,14 +272,20 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func woke() { refresh() }
     func restartTimer() {
         timer?.invalidate()
-        timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in self?.refresh() }
+        timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            self.updatePresentation()
+            if Date().timeIntervalSince(self.lastLocalRead) >= self.interval { self.refresh() }
+        }
         timer?.tolerance = min(0.05, interval * 0.05)
         RunLoop.main.add(timer!, forMode: .common)
         refresh()
     }
     func refresh() {
+        if CommandLine.arguments.contains("--smoke") { return }
         guard !reading else { return }
         reading = true
+        lastLocalRead = Date()
         let currentReader = reader!
         work.async { [weak self] in
             let result = currentReader.read()
@@ -272,19 +300,43 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     func updatePresentation() {
         guard view != nil else { return }
-        detector.threshold = dropThreshold
-        if let drop = detector.observe(used: usedPercent, key: dropKey), dropAlerts { triggerDrop(drop) }
+        if isAccountMetric {
+            for minutes in [300, 10080] {
+                var watcher = windowDetectors[minutes] ?? UsageDropDetector(threshold: dropThreshold)
+                watcher.threshold = dropThreshold
+                let q = liveQuota.report?.quotas.first { $0.minutes == minutes }
+                let key = "\(liveQuota.report?.accountKey ?? "unknown"):\(minutes):\(q?.resets?.timeIntervalSince1970 ?? 0)"
+                if let drop = watcher.observe(used: liveQuota.used(minutes: minutes), key: key), dropAlerts {
+                    alertedWindow = minutes == 300 ? "5-hour" : "Weekly"; triggerDrop(drop)
+                }
+                windowDetectors[minutes] = watcher
+            }
+        } else {
+            detector.threshold = dropThreshold
+            if let drop = detector.observe(used: usedPercent, key: dropKey), dropAlerts { alertedWindow = metricTitle; triggerDrop(drop) }
+        }
         view.needsDisplay = true
         let value = percent.map { String(format: "%.0f%%", $0) } ?? "Unavailable"
         let recent = Date() < dropUntil ? (previewAlert ? "DEMO · " : "") + String(format: "⚠ %.0f percentage points of budget spent in ≤60s\n", lastDrop) : ""
-        let text = "\(recent)\(provider.title) · \(metricTitle) · \(value) \(remaining ? "remaining" : "used")\n\(mood.label)\n\(detailText)\nTip: \(tips.first!.title)\nRight-click → Live token-saving coach for suggestions"
+        let accountDetail = isAccountMetric ? accountTooltip : "\(value) \(remaining ? "remaining" : "used")\n\(detailText)"
+        let text = "\(recent)\(provider.title) · \(metricTitle)\n\(accountDetail)\n\(mood.label)\nTip: \(tips.first!.title)\nRight-click → Usage details for exact source and last check"
         view.toolTip = text
         view.setAccessibilityLabel("\(provider.title) \(metricTitle)")
-        view.setAccessibilityValue(recent + value + (remaining ? " remaining. " : " used. ") + mood.label)
+        view.setAccessibilityValue(recent + (isAccountMetric ? accountTooltip : value + (remaining ? " remaining. " : " used. ")) + "\n" + mood.label)
         status.button?.toolTip = text
-        status.button?.image = NSImage(systemSymbolName: Date() < dropUntil ? "exclamationmark.triangle.fill" : provider == .claude ? "sun.max.fill" : "chart.bar.fill", accessibilityDescription: "\(provider.title) Token Meter")
+        status.button?.image = NSImage(systemSymbolName: Date() < dropUntil || (isAccountMetric && !liveQuota.isLive()) ? "exclamationmark.triangle.fill" : provider == .claude ? "sun.max.fill" : "chart.bar.fill", accessibilityDescription: "\(provider.title) Token Meter")
         status.button?.contentTintColor = Date() < dropUntil ? .systemOrange : provider == .claude ? tint : nil
         updateCoach()
+        if let directory = ProcessInfo.processInfo.environment["TOKEN_METER_DIAGNOSTICS"] {
+            let captureTime = Date()
+            let url = URL(fileURLWithPath: directory).appendingPathComponent(provider.rawValue + ".json")
+            let values: [String: Any] = ["provider": provider.rawValue, "state": liveQuota.status(at: captureTime), "value_basis": remaining ? "remaining" : "used", "account_key": liveQuota.report?.accountKey ?? "", "source": liveQuota.report?.source ?? "", "fetched_at": liveQuota.report?.fetchedAt.timeIntervalSince1970 ?? 0, "rendered_at": captureTime.timeIntervalSince1970, "five_hour_label": accountValueLabel(minutes: 300, at: captureTime), "weekly_label": accountValueLabel(minutes: 10080, at: captureTime), "error_kind": liveQuota.errorKind ?? "", "error": liveQuota.error ?? "", "next_poll_at": liveQuota.nextPollAt?.timeIntervalSince1970 ?? 0, "source_quotas": liveQuota.report?.quotas.map { ["minutes": $0.minutes, "used_percent": $0.used] } ?? []]
+            if let data = try? JSONSerialization.data(withJSONObject: values) {
+                try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                try? data.write(to: url, options: .atomic)
+                try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            }
+        }
     }
     func triggerDrop(_ amount: Double, preview: Bool = false) {
         previewAlert = preview
@@ -302,6 +354,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     func resetAlertBaseline() {
         detector = UsageDropDetector(threshold: dropThreshold)
+        windowDetectors.removeAll()
         alertUntil = .distantPast; dropUntil = .distantPast
         animationTimer?.invalidate(); animationTimer = nil
     }
@@ -327,6 +380,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if text != lastCoachText { coachText.string = text; lastCoachText = text }
     }
     var detailText: String {
+        if isAccountMetric { return liveQuota.error ?? liveQuota.status() }
         if metric == "manual" { return "\(Quantity.format(budget.used)) / \(Quantity.format(budget.limit)) tokens" }
         if metric == "context" {
             guard let session = snapshot.session, let n = session.last, let max = session.contextWindow else { return snapshot.error ?? "Context usage unavailable" }
@@ -339,6 +393,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func draw(in rect: NSRect) {
+        if isAccountMetric { drawAccount(in: rect); return }
         let inset = rect.insetBy(dx: 0.5, dy: 0.5)
         let path = NSBezierPath(roundedRect: inset, xRadius: min(12, rect.height / 2), yRadius: min(12, rect.height / 2))
         (dark ? NSColor(srgbRed: 0.04, green: 0.04, blue: 0.10, alpha: opacity) : NSColor(white: 0.98, alpha: opacity)).setFill()
@@ -419,13 +474,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         menu.addItem(item(mood.label, enabled: false))
         if Date() < dropUntil { menu.addItem(item((previewAlert ? "Demo: " : "") + String(format: "⚠ −%.0fpp remaining in ≤60 seconds", lastDrop), enabled: false)) }
         menu.addItem(.separator())
-        menu.addItem(submenu("Measure", [("Account · automatic", "metric:auto", metric == "auto"), ("Short account window", "metric:short", metric == "short"), ("Weekly account window", "metric:weekly", metric == "weekly"), ("Active conversation context", "metric:context", metric == "context"), ("My token budget · manual", "metric:manual", metric == "manual")]))
+        menu.addItem(submenu("Measure", [("Verified account · 5-hour + weekly", "metric:auto", isAccountMetric), ("Conversation context · local report", "metric:context", metric == "context"), ("My token budget · manual", "metric:manual", metric == "manual")]))
         menu.addItem(submenu("Display", [("Percentage only", "mode:percent", mode == "percent"), ("Compact · progress bar", "mode:compact", mode == "compact"), ("Detailed · usage & reset", "mode:detailed", mode == "detailed")]))
         menu.addItem(item("Show remaining instead of used", "remaining", checked: remaining))
         menu.addItem(item("Show expressive face", "face", checked: showFace))
         menu.addItem(item("Animate face & alerts", "motion", checked: animateFace))
         menu.addItem(submenu("Sudden-drop alerts", [("Enabled", "alerts", dropAlerts), ("Alert sound", "sound", alertSound), ("Sensitive · 3pp / minute", "threshold:3", dropThreshold == 3), ("Default · 5pp / minute", "threshold:5", dropThreshold == 5), ("Large drops · 10pp / minute", "threshold:10", dropThreshold == 10), ("Preview alert", "preview", false), ("Dismiss alert", "dismiss", false)]))
-        menu.addItem(submenu("Size", [("Tiny · 48 × 24", "size:tiny", false), ("Small · 80 × 32", "size:small", false), ("Compact · 192 × 72", "size:compact", false), ("Detailed · 248 × 152", "size:detailed", false)]))
+        menu.addItem(submenu("Size", [(isAccountMetric ? "Quota badge · 144 × 88" : "Tiny · 48 × 24", "size:tiny", false), (isAccountMetric ? "Quota badge · 160 × 92" : "Small · 80 × 32", "size:small", false), (isAccountMetric ? "Compact · 224 × 126" : "Compact · 192 × 72", "size:compact", false), (isAccountMetric ? "Detailed · 272 × 196" : "Detailed · 248 × 152", "size:detailed", false)]))
         menu.addItem(submenu("Appearance", [("Dark", "theme:dark", theme == "dark"), ("Light", "theme:light", theme == "light"), ("Follow system", "theme:system", theme == "system")]))
         menu.addItem(submenu("Accent", ["mint", "coral", "blue", "violet", "orange"].map { ($0.capitalized, "accent:\($0)", accent == $0) }))
         menu.addItem(submenu("Opacity", [0.4, 0.65, 0.85, 0.92, 1.0].map { ("\(Int($0 * 100))%", "opacity:\($0)", abs(opacity - $0) < 0.01) }))
@@ -434,6 +489,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         menu.addItem(item("Add tokens…", "add"))
         menu.addItem(item("Set manual usage & budget…", "budget"))
         menu.addItem(item("Usage details…", "details"))
+        if isAccountMetric { menu.addItem(item("\(liveQuota.status()) · live account source", enabled: false)) }
         menu.addItem(item("Live token-saving coach…", "coach"))
         menu.addItem(.separator())
         menu.addItem(item("Always on top", "pin", checked: pinned))
@@ -442,8 +498,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         menu.addItem(item("Move to bottom right", "dock"))
         menu.addItem(item(panel.isVisible ? "Hide meter" : "Show meter", "visibility"))
         menu.addItem(item("Show both meters", "both"))
-        menu.addItem(submenu("Refresh interval", [1.0, 2, 5, 15, 30].map { ("\(Int($0)) second\($0 == 1 ? "" : "s")", "interval:\($0)", interval == $0) }))
-        menu.addItem(item("Refresh now", "refresh"))
+        menu.addItem(submenu("Local context scan interval", [1.0, 2, 5, 15, 30].map { ("\(Int($0)) second\($0 == 1 ? "" : "s")", "interval:\($0)", interval == $0) }))
+        menu.addItem(item("Refresh local context now", "refresh"))
+        if isAccountMetric { menu.addItem(item("Account checks: \(provider == .claude ? "15" : "5")s baseline + provider backoff", enabled: false)) }
         menu.addItem(item("Choose \(provider.title) sessions folder…", "source"))
         if provider == .claude { menu.addItem(item("Connect Claude Code usage feed…", "connect")) }
         menu.addItem(item("Launch at login", "startup", checked: StartupRegistration.enabled))
@@ -461,7 +518,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let value = parts.count > 1 ? parts[1] : ""
         switch parts[0] {
         case "mode": selectMode(value)
-        case "metric": metric = value; resetAlertBaseline()
+        case "metric":
+            metric = value; resetAlertBaseline()
+            panel.minSize = isAccountMetric ? NSSize(width: 144, height: 88) : NSSize(width: 48, height: 24)
+            selectMode(mode)
         case "theme": theme = value
         case "accent": accent = value
         case "opacity": opacity = Double(value) ?? 0.92
@@ -485,8 +545,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         case "remaining": remaining.toggle()
         case "size":
             switch value {
-            case "tiny": mode = "percent"; resize(NSSize(width: 48, height: 24))
-            case "small": mode = "percent"; resize(NSSize(width: 80, height: 32))
+            case "tiny": mode = "percent"; resize(isAccountMetric ? NSSize(width: 144, height: 88) : NSSize(width: 48, height: 24))
+            case "small": mode = "percent"; resize(isAccountMetric ? NSSize(width: 160, height: 92) : NSSize(width: 80, height: 32))
             case "detailed": selectMode("detailed")
             default: selectMode("compact")
             }
@@ -509,12 +569,17 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         save()
     }
     func resize(_ size: NSSize) {
-        var frame = panel.frame; frame.origin.y += frame.height - size.height; frame.size = size
+        let clamped = NSSize(width: max(panel.minSize.width, size.width), height: max(panel.minSize.height, size.height))
+        var frame = panel.frame; frame.origin.y += frame.height - clamped.height; frame.size = clamped
         panel.setFrame(frame, display: true); keepOnScreen(); saveFrame()
     }
     func selectMode(_ selected: String) {
         mode = selected
-        resize(selected == "percent" ? NSSize(width: 64, height: 28) : selected == "detailed" ? NSSize(width: 248, height: 152) : NSSize(width: 192, height: 72))
+        if isAccountMetric {
+            resize(selected == "percent" ? NSSize(width: 144, height: 88) : selected == "detailed" ? NSSize(width: 272, height: 196) : NSSize(width: 224, height: 126))
+        } else {
+            resize(selected == "percent" ? NSSize(width: 64, height: 28) : selected == "detailed" ? NSSize(width: 248, height: 152) : NSSize(width: 192, height: 72))
+        }
         save()
     }
     func manualEntry(addOnly: Bool) {
@@ -548,6 +613,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
     func showDetails() {
+        if isAccountMetric { alert("\(provider.title) verified account usage", accountTooltip + "\n\nOnly authenticated provider responses supply account percentages. Failed or old checks hide the live numbers (Codex: 15 seconds; Claude: 30 seconds). Presentation updates each second. Healthy account reads are normally Codex every five seconds and Claude every fifteen seconds; rate limiting increases the interval and honors server retry delays. No model inference requests are made."); return }
         let lines = snapshot.quotas.map { q -> String in
             let p = q.percent().map { String(format: "%.1f%% used", $0) } ?? "expired / waiting for update"
             return "\(q.title): \(p)"
@@ -560,7 +626,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let a = NSAlert(); a.messageText = title; a.informativeText = message; a.addButton(withTitle: "OK")
         NSApp.activate(ignoringOtherApps: true); a.runModal()
     }
-    func applicationWillTerminate(_ notification: Notification) { saveFrame(); save(); companion?.saveFrame(); companion?.save() }
+    func applicationWillTerminate(_ notification: Notification) { quotaMonitor?.stop(); companion?.quotaMonitor?.stop(); saveFrame(); save(); companion?.saveFrame(); companion?.save() }
 
     func connectClaude() {
         guard let script = Bundle.main.url(forResource: "claude_bridge", withExtension: "py") else { alert("Claude connector missing", "Rebuild the app to include its Claude connector."); return }
@@ -586,17 +652,17 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
             check(self.companion?.panel.isVisible == true, "Claude and Codex both visible")
             check(self.companion?.provider == .claude && self.companion?.preferenceDomain != self.preferenceDomain, "independent Claude preferences")
             check(self.companion?.source != self.source, "independent provider data sources")
-            if self.companion?.snapshot.quotas.isEmpty == true { check(self.companion?.usedPercent == nil, "missing Claude quota stays unavailable") }
+            check(self.companion?.liveQuota.used(minutes: 300) == 20 && self.companion?.liveQuota.used(minutes: 10080) == 70, "Claude renders both authenticated fixture windows")
             check(self.interval == 1 && self.timer?.timeInterval == 1, "one-second refresh and migration")
             check(self.showFace && self.dropAlerts, "face and alerts enabled by default")
             check(self.panel.level == .floating, "always on top")
             check(self.panel.collectionBehavior.contains(.canJoinAllSpaces), "all Spaces")
             check(self.makeMenu().items.count >= 25, "native settings menu")
             self.selectMode("percent"); self.resize(NSSize(width: 48, height: 24))
-            check(self.panel.frame.size == NSSize(width: 48, height: 24), "minimum badge")
+            check(self.panel.frame.size == NSSize(width: 144, height: 88), "quota badge preserves both windows and freshness")
             check(self.mode == "percent", "percentage only")
             self.saveFrame(); self.restoreFrame()
-            check(self.panel.frame.size == NSSize(width: 48, height: 24), "geometry retained")
+            check(self.panel.frame.size == NSSize(width: 144, height: 88), "geometry retained")
             self.menuAction(self.item("Lock", "lock"))
             check(self.locked && !self.panel.styleMask.contains(.resizable), "lock disables native resize")
             self.menuAction(self.item("Unlock", "lock"))
@@ -606,7 +672,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
             check(!self.panel.ignoresMouseEvents && self.panel.isVisible, "recovery")
             self.menuAction(self.item("Hide", "visibility")); check(!self.panel.isVisible, "hide")
             self.menuAction(self.item("Show", "visibility")); check(self.panel.isVisible, "menu recovery")
-            self.selectMode("detailed"); check(self.panel.frame.height == 152, "detailed mode")
+            self.selectMode("detailed"); check(self.panel.frame.height == 196, "detailed mode")
             let oldBudget = self.budget
             check(self.budget.set(used: "250k", limit: "1m"), "manual entry accepted"); self.metric = "manual"
             check(self.percent == 25, "manual budget display")
@@ -624,8 +690,36 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
             self.budget = oldBudget; self.metric = "auto"; self.selectMode("compact"); self.dock()
             self.save(); check(self.prefs.string(forKey: "mode") == "compact", "settings persisted")
             self.mode = "percent"; self.load(); check(self.mode == "compact", "preferences reload")
-            check(self.snapshot.session != nil, "live session rendered")
-            check(self.percent != nil, "live account percentage")
+            check(self.snapshot.session != nil, "local context fixture rendered")
+            check(self.percent != nil, "authenticated account fixture rendered")
+            check(self.accountTooltip.contains("5-hour: 20%") && self.accountTooltip.contains("Weekly: 70%"), "both provider values reach native presentation unchanged")
+            let accessibility = self.view.accessibilityValue() as? String ?? ""
+            check(accessibility.contains("5-hour: 20%") && accessibility.contains("Weekly: 70%"), "accessibility announces both account windows")
+            let originalLive = self.liveQuota
+            func inject(short: Double?, weekly: Double?, account: String? = nil, age: TimeInterval = 0) {
+                var rows: [[String: Any]] = []
+                for (minutes, value) in [(300, short), (10080, weekly)] {
+                    if let value { rows.append(["minutes": minutes, "used_percent": value, "resets_at": originalLive.report!.quotas.first { $0.minutes == minutes }!.resets!.timeIntervalSince1970]) }
+                }
+                self.liveQuota.report = nil
+                self.liveQuota.apply(["kind": "success", "provider": self.provider.rawValue, "source": self.provider == .codex ? "codex_rpc" : "claude_api", "account_key": account ?? originalLive.report!.accountKey, "account_label": "fixture@example.invalid", "fetched_at": Date().timeIntervalSince1970 - age, "quotas": rows])
+                self.updatePresentation()
+            }
+            self.resetAlertBaseline(); self.updatePresentation()
+            inject(short: 26, weekly: 70)
+            check(self.alarm && self.alertedWindow == "5-hour", "5-hour spending alerts even when weekly usage is higher")
+            self.resetAlertBaseline(); self.updatePresentation(); inject(short: 26, weekly: 76)
+            check(self.alarm && self.alertedWindow == "Weekly", "weekly spending independently alerts")
+            self.resetAlertBaseline(); inject(short: nil, weekly: 76)
+            check(self.usedPercent == nil && self.mood == .unknown && self.accountTooltip.contains("NOT SUPPLIED"), "partial coverage never gets a calm summary face")
+            inject(short: 26, weekly: 76, age: 16)
+            check(self.usedPercent == nil && self.accountTooltip.contains("STALE"), "stale source hides both display values")
+            self.liveQuota = originalLive; self.resetAlertBaseline(); self.updatePresentation()
+            self.liveQuota.error = "Network disconnected"
+            self.updatePresentation()
+            check(self.usedPercent == nil && self.accountTooltip.contains("OFFLINE"), "network failure hides live values and calm face")
+            self.liveQuota.error = nil
+            self.updatePresentation()
             let reps = self.view.bitmapImageRepForCachingDisplay(in: self.view.bounds)!
             self.view.cacheDisplay(in: self.view.bounds, to: reps)
             if let output = ProcessInfo.processInfo.environment["TOKEN_METER_SCREENSHOT"], let png = reps.representation(using: .png, properties: [:]) { try? png.write(to: URL(fileURLWithPath: output)) }
@@ -659,15 +753,41 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 }
 
+if CommandLine.arguments.contains("--version") {
+    print("Token Meter \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "development")")
+    exit(0)
+}
+if CommandLine.arguments.contains("--quit") {
+    let others = NSRunningApplication.runningApplications(withBundleIdentifier: "com.cindulasai.TokenMeter").filter { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
+    for app in others { app.terminate() }
+    let deadline = Date().addingTimeInterval(2)
+    while others.contains(where: { !$0.isTerminated }) && Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+    for app in others where !app.isTerminated { app.forceTerminate() }
+    print("Stopped \(others.count) existing Token Meter instance(s)")
+    exit(0)
+}
 if CommandLine.arguments.contains("--enable-startup") {
     do { try StartupRegistration.setEnabled(true); print("Launch at login enabled"); exit(0) }
     catch { fputs("\(error.localizedDescription)\n", stderr); exit(1) }
 }
 if CommandLine.arguments.contains("--probe") || CommandLine.arguments.contains("--probe-claude") {
     let provider: UsageProvider = CommandLine.arguments.contains("--probe-claude") ? .claude : .codex
-    let value = UsageReader(root: provider.defaultRoot, provider: provider).read()
-    print("Session usage: \(value.session == nil ? "unavailable" : "available") · Account windows: \(value.quotas.count)")
-    exit(value.session == nil ? 1 : 0)
+    guard let script = Bundle.main.url(forResource: "quota_monitor", withExtension: "py") else { print("Quota reader resource missing"); exit(1) }
+    let process = Process(); let pipe = Pipe()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/python3"); process.arguments = [script.path, "--provider", provider.rawValue, "--once"]
+    process.standardOutput = pipe; process.standardError = FileHandle.nullDevice
+    do {
+        try process.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile(); process.waitUntilExit()
+        if let event = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+            var state = LiveQuotaState(provider: provider); state.apply(event)
+            print("\(provider.title) authenticated source: \(state.isLive() ? "verified" : "unavailable")")
+            for minutes in [300, 10080] { print("\(minutes == 300 ? "5-hour" : "Weekly"): \(state.used(minutes: minutes) != nil ? "available" : state.unavailableReason(minutes: minutes))") }
+            if let error = state.error { print(error) }
+            exit(state.isLive() ? 0 : 1)
+        }
+    } catch { print("Could not start authenticated quota reader") }
+    exit(1)
 }
 let application = NSApplication.shared
 // One instance per bundle; launching a second time recovers the running widget.

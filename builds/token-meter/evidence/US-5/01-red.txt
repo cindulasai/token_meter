@@ -1,0 +1,10 @@
+COMMAND: python3 builds/token-meter/app/Tests/quota_monitor_test.py
+Traceback (most recent call last):
+  File "/Users/bot/token_meter/builds/token-meter/app/Tests/quota_monitor_test.py", line 10, in <module>
+    spec.loader.exec_module(q)
+    ~~~~~~~~~~~~~~~~~~~~~~~^^^
+  File "<frozen importlib._bootstrap_external>", line 755, in exec_module
+  File "<frozen importlib._bootstrap_external>", line 892, in get_code
+  File "<frozen importlib._bootstrap_external>", line 950, in get_data
+FileNotFoundError: [Errno 2] No such file or directory: '/Users/bot/token_meter/builds/token-meter/app/integrations/quota_monitor.py'
+EXIT_CODE: 1

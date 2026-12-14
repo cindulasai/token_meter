@@ -1,0 +1,5 @@
+COMMAND: python3 app/Tests/quota_live_check.py --provider codex --samples 3
+PASS: codex live sample 1 — authenticated identity, both supplied windows, exact native-state parity; values omitted
+PASS: codex live sample 2 — authenticated identity, both supplied windows, exact native-state parity; values omitted
+PASS: codex live sample 3 — authenticated identity, both supplied windows, exact native-state parity; values omitted
+EXIT_CODE: 0

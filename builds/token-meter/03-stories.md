@@ -5,6 +5,7 @@
 | US-2 | F2, F3, F4 entry, F5 | US-1 | done-self |
 | US-3 | F6, F7, F8, F9 | US-2 | done-self |
 | US-4 | F10, F11 | US-3 | done-self |
+| US-5 | Reliability audit and authenticated dual quota windows | US-4 | done-self |
 
 ## US-1 — Accurate local usage
 Given Codex token-count JSONL, when parsed, then quota, context and total are correct without double-counting. Given malformed, missing, non-Codex or expired data, then show unavailable rather than invented usage. Given manual values, then only finite nonnegative totals and positive limits are accepted. Files: app/Sources/Usage.swift, app/Tests/main.swift, app/test.sh.
@@ -31,3 +32,15 @@ Given launch, show independent Codex and Claude widgets, faces and settings. Giv
 - [x] Four high-resolution PNGs rendered from the app with labeled demo data, visually checked for clipping and readable content. README image references verified on disk.
 - [x] Installed/relaunched 1.2.0, preserving the existing login registration. Real Claude feed received and live parser confirmed context plus account quota without publishing values.
 Files: app/Sources/Claude.swift, Usage.swift, Coach.swift, Face.swift, Samples.swift, main.swift; app/integrations/claude_bridge.py; app/Tests; app/build.sh; app/test.sh; README.md; assets/{overview,modes,alerts,coach}.png.
+
+## US-5 — Account quotas must be authenticated and temporally honest
+
+Given a signed-in provider, display its identified five-hour and weekly account response together, with actual acquisition age and independent resets. Given an error, expired window, missing bucket, identity change or stale observation, do not present an invented/current percentage. Given Claude throttling, honor retry delay and adapt cadence. Local context/log feeds must never overwrite account quotas. Updating must run the rebuilt installed bundle.
+
+- [x] Regression suites for native state/parsers, bridge replay freshness and provider identity/security/backoff.
+- [x] Three authenticated samples from each provider exactly compared with native state.
+- [x] Native smoke checks both rows, offline/stale/partial states, AX, overage, separate spending detectors and recovery.
+- [x] Installed-GUI95s observation:20Codex and5Claude authenticated acquisitions,95presentation ticks each, exact labels. Failed initialClaude65s observation retained.
+- [x] Existing startup preserved, installed2.0bundle verified, source/privacy/cadence docs and labeled samples updated.
+
+Evidence: evidence/US-5. Review scope: read-only source review plus deterministic native UI and live diagnostics; no independent physical GUI inspection because computer-use pipe was unavailable.

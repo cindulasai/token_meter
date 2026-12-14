@@ -1,13 +1,14 @@
 # Ledger — token-meter
 stack: Swift / AppKit | toolchain: available
-SCOREBOARD: done=1 self=3 unverified=0 blocked=0 todo=0
+SCOREBOARD: done=1 self=4 unverified=0 blocked=0 todo=0
 
 | ID | Title | Deps | Status | Attempts | Evidence | Last result |
 |---|---|---|---|---|---|---|
 | US-1 | Accurate local usage | none | done | 2 | evidence/US-1 | 34 tests + independent adversary pass |
 | US-2 | Floating meter | US-1 | done-self | 1 | evidence/US-2 | 20 native checks, clean GitHub clone, visual render; physical interaction/fullscreen not exhaustively tested |
 | US-3 | Live face, alerts, local coach, login startup | US-2 | done-self | 2 | evidence/US-3 | 65 logic + 27 native checks; installed v1.1.0 and startup job observed |
-| US-4 | Dual providers and illustrated README | US-3 | done-self | 2 | evidence/US-4 | 78 logic + 16 bridge + 30 native checks, both live data feeds verified |
+| US-4 | Dual providers and illustrated README | US-3 | done-self | 2 | evidence/US-4 | Historical 1.2 verification; its quota reliability assumptions were invalidated by US-5 audit |
+| US-5 | Authenticated quota reliability repair | US-4 | done-self | 3 | evidence/US-5 | Real provider API/RPC values; both windows; live parity; 95s installed-GUI acceptance; independent read-only review |
 
 ## Journal
 Inspected p10 Tauri source and real Codex token_count shape. Using native AppKit to avoid a web runtime. Root git repository keeps app, notes and evidence together.
@@ -22,3 +23,11 @@ Clean archived source passed 78 logic and 16 bridge checks and built successfull
 
 ## Impediments
 No blocking impediments. Human judgment remains for feel/intuitiveness, physical dragging/right-clicks, and every macOS fullscreen application.
+
+## 2026-12-13 reliability audit
+
+The user correctly reported that 1.x quota values were unreliable. Old tests proved parsers/UI methods, not current authenticated source parity. Claude status replay timestamps could look fresh despite stale/mismatched quotas; Codex logs mixed historical accounts/windows; default display hid one limit. Those claims are superseded by 2.0.
+
+US-5 uses authenticated Codex account RPC and Claude account/profile usage requests, existing local sign-ins, explicit identity/freshness/expiry, both windows, failure hiding, one-second UI updates, independent alerts, retry/backoff and source acquisition times. Session/context caches are no longer account authorities. The update launcher now replaces older running copies instead of reactivating them.
+
+Initial Claude polling hit real429 throttling. Final healthy baseline is Codex5s/Claude15s with adaptive server-safe backoff; freshness expires at15s/30s. A first65s check failed Claude repeated reads, then a95s installed-GUI run passed Codex20 and Claude5 distinct authenticated reports plus95ticks each and exact rendered-label parity. Read-only independent review found no remaining reproducible blocker after fixes. Native physical computer-use inspection was unavailable. No universal instantaneous100% claim is made; data is point-in-time provider reporting.

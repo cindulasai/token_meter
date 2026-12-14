@@ -48,6 +48,11 @@ with tempfile.TemporaryDirectory() as temporary:
     check(data["context_window"]["used_percentage"] == 23, "reported context preserved")
     check(data["rate_limits"]["five_hour"]["used_percentage"] == 25 and "seven_day" not in data["rate_limits"], "numeric quota validation rejects booleans")
     check(stat.S_IMODE(files[0].stat().st_mode) == 0o600, "private usage permissions")
+    first_observed = data["recorded_at"]
+    fed_again = run(data=json.dumps(payload))
+    replay = json.loads(files[0].read_text())
+    check(replay["recorded_at"] == first_observed, "cached status-line replay cannot renew source observation time")
+    check(replay.get("quota_authority") == "unverified_session_cache", "session cache never claims live account authority")
     broken = run(data="private-prompt is not JSON")
     check(broken.returncode != 0 and "private-prompt" not in broken.stderr, "malformed input never leaked")
     check(run("--uninstall").returncode == 0 and json.loads(settings.read_text()) == initial, "uninstall restores original status line and unrelated settings")

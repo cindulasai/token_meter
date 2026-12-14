@@ -1,0 +1,8 @@
+COMMAND: python3 app/Tests/runtime_acceptance.py PRIVATE_DIAGNOSTIC_DIRECTORY --seconds 65
+PASS: codex installed GUI — 13 distinct authenticated reports, 62 presentation ticks, exact rendered-label parity; degraded states: none; values omitted
+Traceback (most recent call last):
+  File "/Users/bot/token_meter/builds/token-meter/app/Tests/runtime_acceptance.py", line 38, in <module>
+    assert len(seen[provider]) >= 2, provider + " did not complete two verified reads during observation"
+           ^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: claude did not complete two verified reads during observation
+EXIT_CODE: 1

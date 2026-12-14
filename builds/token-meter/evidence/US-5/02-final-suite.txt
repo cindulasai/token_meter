@@ -1,0 +1,12 @@
+COMMAND: bash app/test.sh; bash app/build.sh; native --smoke
+PASS: 92 usage, budget and file-reader checks
+PASS: 18 Claude bridge privacy, preservation and installation checks
+......................
+----------------------------------------------------------------------
+Ran 22 tests in 0.015s
+
+OK
+dist/Token Meter.app: replacing existing signature
+Built: /Users/bot/token_meter/builds/token-meter/app/dist/Token Meter.app
+PASS: 38 native window, menu, live usage and manual scenario checks
+EXIT_CODE: 0
