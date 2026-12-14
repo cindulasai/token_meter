@@ -1,0 +1,11 @@
+COMMAND: clean git archive HEAD; test.sh and build.sh from extracted app
+PASS: 92 usage, budget and file-reader checks
+PASS: 18 Claude bridge privacy, preservation and installation checks
+......................
+----------------------------------------------------------------------
+Ran 22 tests in 0.016s
+
+OK
+dist/Token Meter.app: replacing existing signature
+Built: /tmp/token-meter-v2-release.EVVlk6/builds/token-meter/app/dist/Token Meter.app
+EXIT_CODE: 0
