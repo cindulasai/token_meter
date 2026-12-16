@@ -36,13 +36,19 @@ struct LiveQuotaState {
     var error: String?
     var errorKind: String?
     var nextPollAt: Date?
-    static let freshSeconds: TimeInterval = 15
+    private var failedAt: Date?
+    private var freshSeconds: TimeInterval { provider == .claude ? 30 : 15 }
     init(provider: UsageProvider) { self.provider = provider }
     mutating func apply(_ event: [String: Any], at now: Date = Date()) {
+        defer {
+            if error == nil { failedAt = nil }
+            else if failedAt == nil { failedAt = now }
+        }
         guard event["provider"] as? String == provider.rawValue else { errorKind = "invalid_response"; error = "Wrong provider response rejected"; return }
         nextPollAt = number(event["next_poll_at"]).map { Date(timeIntervalSince1970: $0) }
         guard event["kind"] as? String == "success" else {
             errorKind = event["error_kind"] as? String
+            if errorKind == "account_changed" { report = nil }
             error = String((event["message"] as? String ?? "Provider check failed").prefix(300)); return
         }
         guard let parsed = VerifiedQuotaReport.parse(event, provider: provider, at: now) else { errorKind = "invalid_response"; error = "Invalid account quota response rejected"; return }
@@ -52,22 +58,31 @@ struct LiveQuotaState {
     func isLive(at now: Date = Date()) -> Bool {
         guard let report, error == nil else { return false }
         let age = now.timeIntervalSince(report.fetchedAt)
-        return age >= 0 && age <= (provider == .claude ? 30 : Self.freshSeconds)
+        return age >= 0 && age <= freshSeconds
     }
     func used(minutes: Int, at now: Date = Date()) -> Double? {
-        guard isLive(at: now), let q = report?.quotas.first(where: { $0.minutes == minutes }),
+        isLive(at: now) ? displayUsage(minutes: minutes, at: now) : nil
+    }
+    func displayUsage(minutes: Int, at now: Date) -> Double? {
+        guard let report, report.fetchedAt <= now,
+              let q = report.quotas.first(where: { $0.minutes == minutes }),
               q.resets.map({ $0 > now }) ?? true else { return nil }
-        // Preserve the provider value, including >100%; only the visual bar is clipped.
         return q.used
     }
     func status(at now: Date = Date()) -> String {
+        if let report, !isLive(at: now) {
+            let expiry = report.fetchedAt.addingTimeInterval(freshSeconds)
+            let seconds = max(0, Int(now.timeIntervalSince(min(expiry, failedAt ?? expiry))))
+            return seconds < 60 ? "STALE \(seconds)s" : "STALE \(seconds / 60)m \(seconds % 60)s"
+        }
         if error != nil { return errorKind == "rate_limited" ? "RATE LIMITED" : "CHECK FAILED" }
         guard let report else { return "CONNECTING" }
         let age = max(0, Int(now.timeIntervalSince(report.fetchedAt)))
         let coverage = report.quotas.count == 2 ? "VERIFIED" : "PARTIAL"
-        return isLive(at: now) ? "\(coverage) · \(age)s ago" : "STALE · \(age)s ago"
+        return "\(coverage) · \(age)s ago"
     }
     func unavailableReason(minutes: Int, at now: Date = Date()) -> String {
+        if let reset = report?.quotas.first(where: { $0.minutes == minutes })?.resets, reset <= now { return "RESET · WAIT" }
         if error != nil {
             if errorKind == "rate_limited" { return "RATE LIMITED" }
             if errorKind == "authentication" { return "SIGN IN" }
@@ -75,8 +90,7 @@ struct LiveQuotaState {
         }
         guard report != nil else { return "WAITING" }
         guard isLive(at: now) else { return "STALE" }
-        guard let q = report?.quotas.first(where: { $0.minutes == minutes }) else { return "NOT SUPPLIED" }
-        if let reset = q.resets, reset <= now { return "RESET · WAIT" }
+        guard report?.quotas.contains(where: { $0.minutes == minutes }) == true else { return "NOT SUPPLIED" }
         return "UNAVAILABLE"
     }
 }

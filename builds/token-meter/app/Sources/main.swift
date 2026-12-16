@@ -613,7 +613,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
     func showDetails() {
-        if isAccountMetric { alert("\(provider.title) verified account usage", accountTooltip + "\n\nOnly authenticated provider responses supply account percentages. Failed or old checks hide the live numbers (Codex: 15 seconds; Claude: 30 seconds). Presentation updates each second. Healthy account reads are normally Codex every five seconds and Claude every fifteen seconds; rate limiting increases the interval and honors server retry delays. No model inference requests are made."); return }
+        if isAccountMetric { alert("\(provider.title) verified account usage", accountTooltip + "\n\nOnly authenticated provider responses supply account percentages. STALE shows time since a failed check or freshness expiry. Last known values remain until their windows reset. Presentation updates each second. Healthy account reads are normally Codex every five seconds and Claude every fifteen seconds; rate limiting increases the interval and honors server retry delays. No model inference requests are made."); return }
         let lines = snapshot.quotas.map { q -> String in
             let p = q.percent().map { String(format: "%.1f%% used", $0) } ?? "expired / waiting for update"
             return "\(q.title): \(p)"
@@ -713,11 +713,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
             self.resetAlertBaseline(); inject(short: nil, weekly: 76)
             check(self.usedPercent == nil && self.mood == .unknown && self.accountTooltip.contains("NOT SUPPLIED"), "partial coverage never gets a calm summary face")
             inject(short: 26, weekly: 76, age: 16)
-            check(self.usedPercent == nil && self.accountTooltip.contains("STALE"), "stale source hides both display values")
+            check(self.usedPercent == nil && self.accountTooltip.contains("STALE") && self.accountValueLabel(minutes: 300) == "26%" && self.accountValueLabel(minutes: 10080) == "76%", "stale values remain visible without live alerts")
             self.liveQuota = originalLive; self.resetAlertBaseline(); self.updatePresentation()
             self.liveQuota.error = "Network disconnected"
             self.updatePresentation()
-            check(self.usedPercent == nil && self.accountTooltip.contains("OFFLINE"), "network failure hides live values and calm face")
+            check(self.usedPercent == nil && self.accountTooltip.contains("STALE") && self.accountTooltip.contains("20%"), "network failure keeps marked last values")
             self.liveQuota.error = nil
             self.updatePresentation()
             let reps = self.view.bitmapImageRepForCachingDisplay(in: self.view.bounds)!

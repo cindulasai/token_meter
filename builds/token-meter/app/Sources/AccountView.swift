@@ -2,7 +2,7 @@ import AppKit
 
 extension AppController {
     func accountValueLabel(minutes: Int, at now: Date = Date()) -> String {
-        liveQuota.used(minutes: minutes, at: now).map { quotaNumber($0) } ?? liveQuota.unavailableReason(minutes: minutes, at: now)
+        liveQuota.displayUsage(minutes: minutes, at: now).map { quotaNumber($0) } ?? liveQuota.unavailableReason(minutes: minutes, at: now)
     }
     func quotaNumber(_ used: Double) -> String {
         let value = remaining ? 100 - used : used
@@ -21,7 +21,7 @@ extension AppController {
         let rows = [300, 10080].map { minutes -> String in
             let q = liveQuota.report?.quotas.first { $0.minutes == minutes }
             let title = minutes == 300 ? "5-hour" : "Weekly"
-            let value = liveQuota.used(minutes: minutes, at: now).map { quotaNumber($0) + (remaining ? " remaining" : " used") } ?? liveQuota.unavailableReason(minutes: minutes, at: now)
+            let value = liveQuota.displayUsage(minutes: minutes, at: now).map { quotaNumber($0) + (remaining ? " remaining" : " used") } ?? liveQuota.unavailableReason(minutes: minutes, at: now)
             return "\(title): \(value) · \(resetDescription(q, detailed: true))"
         }
         let source = liveQuota.report.map { "\($0.sourceLabel) · \($0.accountLabel) · account \($0.accountKey.prefix(6))\nLast successful provider check: \($0.fetchedAt.formatted(date: .abbreviated, time: .standard))" } ?? "No authenticated provider response yet"
@@ -41,8 +41,15 @@ extension AppController {
         let detail = mode == "detailed" && rect.height >= 180
         let headerY = rect.height - 20
         text(provider.title.uppercased(), NSRect(x: pad, y: headerY, width: 60, height: 16), size: 10, weight: .bold, color: tint)
-        let state = alarm ? (previewAlert ? "DEMO ALERT" : "\(alertedWindow) DROP") : liveQuota.status(at: now)
-        if rect.width >= 190 { text(state, NSRect(x: 70, y: headerY, width: rect.width - 70 - pad, height: 16), size: 9, weight: .semibold, color: live ? ink.withAlphaComponent(0.6) : .systemOrange, align: .right) }
+        let state = alarm && live ? (previewAlert ? "DEMO ALERT" : "\(alertedWindow) DROP") : liveQuota.status(at: now)
+        if !live && liveQuota.report != nil {
+            let pill = NSRect(x: max(55, rect.width - pad - 98), y: headerY, width: min(98, rect.width - pad - 55), height: 15)
+            NSColor.systemOrange.withAlphaComponent(0.2).setFill()
+            NSBezierPath(roundedRect: pill, xRadius: 7, yRadius: 7).fill()
+            text(state, pill.insetBy(dx: 4, dy: 0), size: rect.width < 170 ? 8 : 9, weight: .bold, color: dark ? .systemOrange : .brown, align: .center)
+        } else if rect.width >= 190 {
+            text(state, NSRect(x: 70, y: headerY, width: rect.width - 70 - pad, height: 16), size: 9, weight: .semibold, color: live ? ink.withAlphaComponent(0.6) : .systemOrange, align: .right)
+        }
         let firstY: CGFloat = badge ? rect.height - 43 : rect.height - 51
         let spacing: CGFloat = badge ? 20 : 31
         let faceSpace: CGFloat = showFace ? (badge ? 30 : 45) : 0
@@ -50,7 +57,7 @@ extension AppController {
         let numberX = pad + (badge ? 30 : 34)
         for (index, minutes) in [300, 10080].enumerated() {
             let y = firstY - CGFloat(index) * spacing
-            let used = liveQuota.used(minutes: minutes, at: now)
+            let used = liveQuota.displayUsage(minutes: minutes, at: now)
             let q = liveQuota.report?.quotas.first { $0.minutes == minutes }
             let value = accountValueLabel(minutes: minutes, at: now)
             let color: NSColor = used.map { $0 >= 95 ? .systemRed : $0 >= 80 ? .systemOrange : tint } ?? .systemOrange
@@ -68,7 +75,9 @@ extension AppController {
         }
         if showFace { FacePainter.draw(mood, in: NSRect(x: rect.width - pad - faceSize, y: badge ? rect.height / 2 - 18 : rect.height / 2 - 10, width: faceSize, height: faceSize), alarm: alarm, animate: motionAllowed, claude: provider == .claude) }
         let identity = liveQuota.report.map { "\($0.accountLabel) · \($0.accountKey.prefix(6))" } ?? "Authenticating usage source…"
-        let footer = (remaining ? "LEFT · " : "USED · ") + (badge ? liveQuota.status(at: now) : identity)
+        let footerState = !live && liveQuota.report != nil ? "LAST KNOWN" : liveQuota.status(at: now)
+        let reason = liveQuota.errorKind == "rate_limited" ? "RATE LIMITED" : liveQuota.errorKind == "authentication" ? "SIGN IN" : "CHECK FAILED"
+        let footer = (remaining ? "LEFT · " : "USED · ") + (liveQuota.error != nil ? reason : badge ? footerState : identity)
         text(footer, NSRect(x: pad, y: 8, width: rect.width - pad * 2, height: 14), size: badge ? 7 : 9, color: live ? ink.withAlphaComponent(0.48) : .systemOrange)
         if detail {
             let source = liveQuota.report?.sourceLabel ?? "Waiting for provider"

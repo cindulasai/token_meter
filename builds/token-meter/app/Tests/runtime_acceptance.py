@@ -19,7 +19,7 @@ while time.monotonic() < deadline:
         data = json.loads(path.read_text())
         assert time.time() - data["rendered_at"] < 5, "GUI presentation stopped updating"
         ticks[provider].add(int(data["rendered_at"]))
-        if data["state"].startswith(("VERIFIED", "PARTIAL")):
+        if data["state"].startswith(("VERIFIED", "PARTIAL", "STALE ")):
             assert data["source"] == ("codex_rpc" if provider == "codex" else "claude_api")
             assert data["account_key"], "Live display omitted account identity"
             for row in data["source_quotas"]:
@@ -29,7 +29,10 @@ while time.monotonic() < deadline:
                 if data.get("value_basis") == "remaining": value = 100 - value
                 expected = "{:.0f}%".format(value) if value == round(value) else "{:.2f}%".format(value).replace("0%", "%")
                 assert label == expected, "Rendered label differs from the authenticated native report"
-            seen[provider].add(data["fetched_at"])
+            if data["state"].startswith("STALE "):
+                errors[provider].add(data.get("error_kind") or "STALE")
+            else:
+                seen[provider].add(data["fetched_at"])
         else:
             assert not data["five_hour_label"].endswith("%") and not data["weekly_label"].endswith("%"), "Unavailable source presented a live percentage"
             errors[provider].add(data.get("error_kind") or data["state"].split(" · ")[0])

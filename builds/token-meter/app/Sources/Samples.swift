@@ -84,16 +84,19 @@ func renderReadmeSamples(codex: AppController, claude: AppController, directory:
         label("Rule-based suggestions · approximate prompt estimates · prompt text is discarded", NSRect(x: 28, y: 38, width: 650, height: 23), size: 11, color: muted)
     }
     canvas("reliability", width: 900, height: 315) {
-        label("No reassuring numbers when the source is unavailable.", NSRect(x: 28, y: 257, width: 840, height: 35), size: 24, weight: .semibold)
+        label("Last known usage stays visible during retries.", NSRect(x: 28, y: 257, width: 840, height: 35), size: 24, weight: .semibold)
         let original = codex.liveQuota
+        let originalClaude = claude.liveQuota
         codex.mode = "compact"
         for index in 0..<3 {
             codex.liveQuota = original
-            if index == 1 { codex.liveQuota.error = "Network unavailable" }
-            if index == 2, let r = original.report { codex.liveQuota.report = VerifiedQuotaReport(provider: r.provider, accountKey: r.accountKey, accountLabel: r.accountLabel, source: r.source, fetchedAt: Date().addingTimeInterval(-30), quotas: r.quotas) }
-            widget(codex, x: CGFloat(index) * 290 + 28, y: 106, width: 224, height: 126)
+            let meter = index == 2 ? claude : codex
+            if index == 1 { meter.liveQuota.apply(["kind": "error", "provider": "codex", "error_kind": "network"], at: Date().addingTimeInterval(-8)) }
+            if index == 2, let r = originalClaude.report { meter.liveQuota.report = VerifiedQuotaReport(provider: r.provider, accountKey: r.accountKey, accountLabel: r.accountLabel, source: r.source, fetchedAt: Date().addingTimeInterval(-105), quotas: r.quotas) }
+            widget(meter, x: CGFloat(index) * 290 + 28, y: 106, width: 224, height: 126)
             label(["Fresh authenticated read", "Provider request failed", "Last success is too old"][index], NSRect(x: CGFloat(index) * 290 + 28, y: 65, width: 270, height: 25), size: 12, color: muted)
         }
         codex.liveQuota = original
+        claude.liveQuota = originalClaude
     }
 }

@@ -1,6 +1,6 @@
 # Token Meter
 
-> **Upgrade to 2.0.** Earlier versions selected account quotas from session logs and cached status-line snapshots. That could mix old observations and make replayed data look fresh. Version 2 replaces that account-quota path with authenticated provider reads.
+> **New in 2.0.1** · Both Codex and Claude keep your last verified **5H** and **WEEK** percentages on screen during retries. An orange **STALE 1m 15s** badge means the reading has been stale for one minute and fifteen seconds. Open **Usage details** for the last successful check and next retry.
 
 **Codex and Claude usage, with a little personality.** Two tiny native macOS widgets keep reported usage visible while you work. Both show five-hour and weekly limits together, with a signed-in account label, source-check age, independent alerts, manual budgets, and a local prompt coach.
 
@@ -81,13 +81,13 @@ The coach uses transparent local rules, **not semantic model review**. Character
 
 ## Know when the data is trustworthy
 
-![Fresh, failed and stale source states. All values are illustrative.](assets/reliability.png)
+![Codex with a fresh reading and a failed check, alongside Claude showing its last known percentages after 1m 15s stale. All values are illustrative.](assets/reliability.png)
 
 | State | Meaning |
 |---|---|
 | **VERIFIED · Ns ago** | A successful authenticated account read supplied both windows. The age is the real acquisition time, not a file-write/repaint time. |
 | **PARTIAL** | The provider supplied only part of the requested information. A missing window is **NOT SUPPLIED**, never a guessed zero. |
-| **STALE** | No sufficiently recent provider check. Live numbers are hidden after 15 seconds for Codex or 30 seconds for Claude. |
+| **STALE** | Last known percentages stay visible until each window resets. The timer starts at the first failed check or when the last reading expires (15 seconds for Codex, 30 seconds for Claude), whichever comes first. |
 | **RATE LIMITED** | The provider rejected a quota check. The app honors its retry delay and increases its cadence; it does not silently serve cached numbers as live. |
 | **OFFLINE / SIGN IN / CHECK FAILED** | A fresh value cannot be verified. See Usage details for the reason and next check. |
 | **RESET · WAIT** | A reported window expired. The app waits for the provider; it does not assume the reset means zero usage. |
