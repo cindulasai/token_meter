@@ -1,5 +1,7 @@
 # Token Meter
 
+Free, open-source hobby project. No affiliation.
+
 > **New in 2.0.1** · Both Codex and Claude keep your last verified **5H** and **WEEK** percentages on screen during retries. An orange **STALE 1m 15s** badge means the reading has been stale for one minute and fifteen seconds. Open **Usage details** for the last successful check and next retry.
 
 **Codex and Claude usage, with a little personality.** Two tiny native macOS widgets keep reported usage visible while you work. Both show five-hour and weekly limits together, with a signed-in account label, source-check age, independent alerts, manual budgets, and a local prompt coach.
